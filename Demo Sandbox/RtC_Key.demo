@@ -11,12 +11,11 @@
 @pause key   //*********** End Setup - Pause for recording start ***********
 
 @super on RtC/Main.png over 1.5   //Main Title Sequence
-@pause 0.5
 @super on RtC/Sub.png over 1
 @pause 4
 @super off RtC/Sub.png
 @super off RtC/Main.png 
-@super off RtC/Blue.png over 1   //End Main Title
+@super off RtC/Blue.png over 0.5   //End Main Title
 
 @super on RtC/Include BOSL2.png over 1
 include <BOSL2/std.scad>
