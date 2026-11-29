@@ -3,7 +3,7 @@
 @render // clear the screen
 @mainwin size 1920 1080
 @mainwin position 150 130
-@viewportleft 900
+@viewport left 875
 @editfontsize 30
 @view center
 @view iso
@@ -16,12 +16,7 @@
 @pause 4
 @super off RtC/Sub.png
 @super off RtC/Main.png 
-@super on RtC/Repository.png over 1
-@pause key
-@super off RtC/Repository.png
 @super off RtC/Blue.png over 1   //End Main Title
-
-
 
 @super on RtC/Include BOSL2.png over 1
 include <BOSL2/std.scad>
@@ -30,7 +25,6 @@ include <BOSL2/std.scad>
 @pause key
 @super off RtC/Include Arrow.png
 @super off RtC/Include BOSL2.png over 1
-
 
 @super on RtC/Cube.png over 1
 @type cube(50);
@@ -191,7 +185,7 @@ include <BOSL2/std.scad>
 
 
 @super on RtC/Blue.png over 0.5
-@super on RtC/Repository.png over 1
+@super on RtC/End Credits.png over 1
 @speed 100
 @goto 1 1
 @delete 200
