@@ -3,7 +3,7 @@
 @render // clear the screen
 @mainwin size 1920 1080
 @mainwin position 150 130
-@viewport left 875
+@viewport left 900
 @editfontsize 30
 @view center
 @view iso
@@ -12,7 +12,7 @@
 
 @super on RtC/Main.png over 1.5   //Main Title Sequence
 @super on RtC/Sub.png over 1
-@pause 4
+@pause 2
 @super off RtC/Sub.png
 @super off RtC/Main.png 
 @super off RtC/Blue.png over 0.5   //End Main Title
@@ -32,7 +32,14 @@ include <BOSL2/std.scad>
 @super on RtC/Origin_Arrow.png
 @pause key
 @super off RtC/Origin_Arrow.png
-@super off RtC/Cube.png over 1
+@super off RtC/Cube.png over 0.25
+
+@rotate 315 5
+@super on RtC/SCAD_cube.png over 0.25
+@pause key
+@super off RtC/SCAD_cube.png over 0.25
+@view iso over 0.25
+@view all over 0.25
 
 @zoom 0.5 over 1
 @remove 3 cube(50);
@@ -41,33 +48,41 @@ include <BOSL2/std.scad>
 @view all over 1
 @super on RtC/Cuboid.png over 1
 @pause key
-@super off RtC/Cuboid.png over 1
-@view all over 0.25
+@super off RtC/Cuboid.png over 0.25
+
+@rotate 315 5
+@super on RtC/BOSL2_cuboid.png over 0.25
+@pause key
+@super off RtC/BOSL2_cuboid.png over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 @super on RtC/RectPrism.png over 1
 @pause 2
-@speed 5
+@speed 2
 @remove 3 50
-@type [50,40,10]
+@type [50,50,50]
+@pause key
+@remove 3 50,50,50
+@type 50,40,10
 @render
-@pause 0.5
+@pause 1
 @remove 3 50,40,10
 @type 30,50,20
 @render
-@pause 0.5
+@pause 1
 @remove 3 30,50,20
 @type 20,20,50
 @render
-@pause 0.5
+@pause 1
 @remove 3 20,20
 @speed 1
 @type 50,50
 @render
 @pause key
 @super off RtC/RectPrism.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 @super on RtC/Chamfer.png over 1
 @remove 3 );
@@ -75,8 +90,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Chamfer.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 @super on RtC/Rounding_Radius.png over 1
 @remove 3 chamfer = 5
@@ -84,8 +99,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Rounding_Radius.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 @super on RtC/$fn_Smoothing.png over 1
 @remove 3 );
@@ -93,8 +108,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/$fn_Smoothing.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 
 @super on RtC/Face_Names.png over 1
@@ -102,8 +117,8 @@ include <BOSL2/std.scad>
 @pause key
 @super off RtC/Face_Labels.png 
 @super off RtC/Face_Names.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 @super on RtC/Face_Edges.png over 1
 @remove 3 , $
@@ -111,8 +126,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Face_Edges.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 
 @super on RtC/Face_List.png over 1
@@ -121,8 +136,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Face_List.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 
 @super on RtC/Single_Edge.png over 1
@@ -131,8 +146,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Single_Edge.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 
 @super on RtC/Axis_Edges.png over 1
@@ -141,8 +156,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Axis_Edges.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 
 @super on RtC/Except.png over 1
@@ -151,8 +166,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Except.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 
 @super on RtC/Negative_Rounding.png over 1
@@ -161,8 +176,8 @@ include <BOSL2/std.scad>
 @render
 @pause key
 @super off RtC/Negative_Rounding.png over 1
-@view all over 0.25
 @view iso over 0.25
+@view all over 0.25
 
 
 @super on RtC/Support.png over 1
@@ -187,8 +202,16 @@ include <BOSL2/std.scad>
 @super on RtC/End Credits.png over 1
 @speed 100
 @goto 1 1
+@rate 400
 @delete 200
 @render
 @view center
 @view iso
 @pause key
+
+
+
+
+
+
+
