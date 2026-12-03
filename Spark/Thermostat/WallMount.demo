@@ -1,0 +1,122 @@
+@tab 1    //Rounding the Cube
+@rate 30
+@render // clear the screen
+@mainwin size 1728 981   
+@mainwin position 30 60
+@viewport left 810
+@editfontsize 20
+@projection ortho
+@view center
+@view iso
+
+include <BOSL2/std.scad>
+@pause key
+@enter
+remote = [21.5,44.5,122.5];
+inset = 5.14;
+bot = 19;
+@enter
+@pause key
+
+
+@remove 3 ;
+@type  + [1,1,0];
+@pause key
+@goto 7 1
+holder = remote + [6,4,0];
+@enter
+@pause key
+diff() {
+    cuboid(holder, rounding = 1);
+}
+@render
+@pause key
+
+
+@remove 10 ;
+{
+        tag("remove") #cuboid(remote);
+    }
+@preview
+@pause key
+
+
+@goto 11 8 
+@type up(2) left(1)
+@preview
+@goto 8 1
+@pause key
+
+
+@type cutout = remote + [4,-2*inset+2,0];
+@enter
+@pause key 
+
+
+@remove 12 #
+@goto 13 1
+        tag("remove") up(bot/2) left(4) 
+            #cuboid(cutout);
+@preview
+@pause key
+
+
+@remove 14 );
+, rounding = 10, edges = BOT, 
+                except = [LEFT,RIGHT]);
+@preview
+@pause key
+
+@remove 14 #
+@goto 2 1
+@type include <BOSL2/screws.scad>
+@enter
+@goto 17 1
+@delete 1
+@goto 18 1
+@delete 1
+@pause key
+
+@goto 25 1
+@enter
+module screwhole() {
+    
+}
+@preview
+@pause key
+
+@remove 13 ;
+@enter
+            screwhole();
+@pause key
+
+@goto 23 1
+@enter
+@goto 23 1
+@type       #screw_hole("#6,1",head = "flat", anchor = "head_top");
+@preview
+@pause key
+
+
+@goto 23 1
+@enter
+@goto 23 1 
+@type       yrot(-90)
+@preview
+@pause key
+
+@remove 23 y
+@type position(RIGHT) y
+@preview 
+@pause key
+
+@goto 23 1
+@enter
+@goto 23 1
+@type zcopies(n = 2, spacing = holder.z/2)
+@preview
+@pause key
+@render
+
+
+

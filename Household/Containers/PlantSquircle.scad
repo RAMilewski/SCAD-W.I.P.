@@ -2,8 +2,8 @@ include <BOSL2/std.scad>
 $fn = 144;
 
 paths = [
-for(i=[0:2]) squircle(190+i*2,0.4),
-for(i=[2:-1:0]) squircle(182+i*2,0.4),
+for(i=[0:2]) squircle(195+i*2,0.4),
+for(i=[2:-1:0]) squircle(187+i*2,0.4),
 ];
 
 
