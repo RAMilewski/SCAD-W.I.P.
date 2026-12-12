@@ -1,0 +1,121 @@
+//////////////////////////////////////////////////////////////////////////////
+// weave_vnf_export.scad -- bake a generated weave tile into static VNF data.
+//
+// weave_open.scad builds its tiles with functions.  That means every script
+// using one reconstructs it on every render and has to carry weave_open.scad
+// and BOSL2 along with it.  This script runs the generator ONCE and prints
+// the result as a literal assignment, in the same shape as diag_weave_vnf.scad:
+//
+//     asp = 1;
+//     twill_open_vnf = [
+//         [[0.2, 0, 0], [0.8, 0, 0], ...],    // vertices
+//         [[0, 1, 5], [1, 2, 4, 5], ...]      // faces
+//     ];
+//
+// Paste that into its own .scad and include it.  The data then needs NOTHING
+// at render time -- not BOSL2, not weave_open.scad -- which is the point.
+//
+// `asp` is the tile's aspect, its shape in strands: tex_size=[S*asp, S] keeps
+// the strands square.  The baked data no longer carries the draft, so without
+// it a consumer has no way to know that a herringbone tile is 8 columns by 4
+// rows and needs twice the width.  NOTE it is a bare name: two baked tiles
+// included in the same script will fight over it, last include winning, and a
+// script carrying its own `asp` (Basket1.scad has one) collides too.  Rename
+// it in the data file if that ever bites.
+//
+// ---------------------------------------------------------------------------
+// HOW TO USE IT
+//
+//   1. Pick the weave and openness below, then render.
+//   2. Copy the output lines from the console.
+//   3. Strip the `ECHO: "` prefix and the closing `"` from each line.  echo()
+//      is the only way an OpenSCAD script can emit text, so that cleanup is
+//      unavoidable -- the output is kept to a few long lines rather than many
+//      short ones to keep it to a few edits.  The four comment lines come out
+//      as real comments once stripped.
+//   4. Save as e.g. twill_open_vnf.scad.  Whitespace is irrelevant, so reflow
+//      the long lines afterwards if you want them to read like
+//      diag_weave_vnf.scad.
+//
+// ---------------------------------------------------------------------------
+// WHY THERE IS NO ROUNDING CONTROL
+//
+// Coordinates are printed by str(), which gives 6 significant digits, and
+// that is deliberately not adjustable.  The tile's manifoldness rests on
+// exact coincidences: its x=0 edge must match its x=1 edge for tiles to
+// stitch, and warp must meet weft exactly on z=0.5 for Manifold to weld them.
+// Rounding coordinates is an excellent way to destroy one of those silently
+// -- which is the same class of bug the cross-section rounding turned out to
+// be.  Equal values here are produced by equal formulas, so they print
+// identically and the coincidences survive str() untouched.
+//
+// "diag" is not an option: diag_weave_vnf is already static data.
+//
+// EXPECTED WARNING with show_tile on: a bare tile is an open surface by
+// design, so it warns "mesh is not closed" and reports the boundary-edge
+// count echoed below.  See weave_open.scad.
+//
+// PORTABILITY of the baked data: unchanged from the generated tile.  Manifold
+// welds the strands, CGAL does not, so a tile from here is sound in OpenSCAD
+// under the Manifold backend and fails under CGAL.
+//////////////////////////////////////////////////////////////////////////////
+
+include <BOSL2/std.scad>
+include <weave_open.scad>
+
+/* [Tile] */
+// Which weave to bake.
+weave = "herringbone";  // [plain, twill, herringbone, basket]
+// How much open space. 0 closes the weave up; higher is airier. Each hole is this fraction of a cell, squared.
+openness = 0.35;  // [0.05:0.05:0.65]
+// Segments per ramp where a strand climbs over its neighbour. 1 is a straight ramp, as diag_weave_vnf uses.
+ramp_steps = 5;  // [1:1:8]
+
+/* [Output] */
+// Name of the generated constant. Leave empty for "<weave>_open_vnf".
+var_name = "";
+// Draw the tile too, so you can see what you are baking.
+show_tile = true;
+// Scale for that preview; the tile itself is one unit cube.
+view_scale = 40;
+
+/* [Hidden] */
+
+draft = weave == "plain"       ? wo_plain_draft
+      : weave == "twill"       ? wo_twill_draft(2,2)
+      : weave == "herringbone" ? wo_herringbone_draft(2,2,4)
+      : weave == "basket"      ? wo_basket_draft(2)
+      :                          undef;
+
+assert(!is_undef(draft),
+       str("weave_vnf_export: unknown weave \"", weave, "\""));
+
+tile = weave_open_vnf(draft, w = 1 - openness, steps = ramp_steps);
+
+rows = len(draft);
+cols = len(draft[0]);
+
+// A tile's aspect is its shape in strands.  The baked data no longer carries
+// the draft, so this goes in the header comment -- otherwise whoever includes
+// the data has no way to know what tex_size keeps the strands square.
+asp = cols / rows;
+
+name = var_name == "" ? str(weave, "_open_vnf") : var_name;
+
+// strands x 2 open ends x 4 points per cross-section.
+edges = (rows + cols) * 2 * 4;
+
+echo(str("// ", name, " -- generated by weave_vnf_export.scad. Do not edit by hand."));
+echo(str("// weave=", weave, "  openness=", openness, "  ramp_steps=", ramp_steps,
+         "  draft=", rows, "x", cols));
+echo(str("// Tile aspect ", asp, ", assigned to asp below: tex_size=[S*asp, S] keeps strands square."));
+echo(str("// ", len(tile[0]), " vertices / ", len(tile[1]), " faces. Drawn bare, ",
+         edges, " boundary edges are expected and correct."));
+echo(str("asp = ", asp, ";"));
+echo(str(name, " = ["));
+echo(str("    [", str_join([for (p = tile[0]) str(p)], ", "), "],"));
+echo(str("    [", str_join([for (f = tile[1]) str(f)], ", "), "]"));
+echo("];");
+
+if (show_tile)
+    scale(view_scale) vnf_polyhedron(tile, convexity = 10);

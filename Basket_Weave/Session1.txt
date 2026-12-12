@@ -1,0 +1,939 @@
+Mode: Plan.
+ 
+You: I want to make baskets like this one with other weave patterns.  To do this is need .tex files for the new patterns.  I have images of the other patterns, but they do not open in BelfrySCAD.    How can this be done.
+(using the claude CLI — no API key needed)
+I'll look at what you have open and what's beside it, so I can see how the basket uses its .tex files.I dug into your script and the texture it uses, and the short answer is that the image route isn't the route — here's why.
+diag_weave_vnf.tex is not an image, it's OpenSCAD code. I evaluated it in your script's scope: it's a VNF — a 2-element list of 36 points and 32 faces — defining one tile over the unit square, which rotate_sweep() then repeats around your basket. The .tex extension is just a naming convention; include <> doesn't care about the extension, the file is plain .scad syntax. So nothing anywhere in the pipeline reads pixels, and there's no importer that would turn a photo into one of these.
+That's also why your images won't open: BelfrySCAD only opens .scad files. (Same reason I couldn't read diag_weave_vnf.tex directly — only probe it by evaluating it. If you rename it diag_weave_vnf.scad and change the include line to match, it opens in a tab, I can read and edit it, and nothing else changes.)
+Two ways to get the new patterns:
+Generate them from the weave's logic (what I'd recommend). A weave is a periodic over/under rule, not a picture — 2/2 twill, herringbone, plain over-under, triaxial. Given the rule, I can write a parametric generator that builds the VNF tile mathematically: a rounded strand cross-section swept along a sinusoidal over/under path, crossed with its mate. That gives you clean, seamlessly tiling, correctly-rounded strands at any resolution, and one file can expose all the patterns as plain_weave_vnf, twill_weave_vnf, etc. Use the images as reference for me to match, not as data.
+Actually convert pixels to a heightfield, which needs an external tool (Python + Pillow, or ImageMagick) to crop exactly one repeat, grayscale it, downsample to ~32×32, normalize to 0–1, and emit my_weave = [[...], ...]; into a .scad file you include. BOSL2 takes that directly as a heightfield texture. But the caveats are real: the crop has to be one exact, seam-matching repeat or you get visible tiling lines; photographic shading is lighting, not height, so it comes out mushy; and a heightfield can't make a strand genuinely pass under another — there are no undercuts in a height map. That last point is almost certainly why whoever made diag_weave_vnf made it a VNF.
+There are also built-in BOSL2 textures worth a look before building anything (texture("diamonds_vnf"), "trunc_diamonds", "hex_grid", "checkers") — not weaves, but some read as basketry at small scale.
+Let me settle two things before I write code:I've put the two questions up in the chat pane — pick the patterns you want and the naming, and I'll write the generator.
+ 
+You: Which weave patterns do you want texture files for? Plain weave (over-under 1/1), 2/2 twill (diagonal), Herringbone / chevron, Basket weave (paired strands), Triaxial / hexagonal weave How should the new texture files be named? Use .scad (recommended)
+Both answered. Before I write anything I need BOSL2's exact conventions for heightfield tiles — sample positions, wrapping and z range — since getting those wrong is what makes a texture show seams.BOSL2 isn't in the library listing (it's resolved from elsewhere), but something else in there is directly relevant: TexLib, whose data/ folder is full of StoneWall..._256x256.scad files — image-derived heightfields. Let me look at that.TexLib's data files confirm route #2 exactly — StoneWall2DM = [[0.482, 0.478, ...], ...] with a companion _size, i.e. a grayscale image flattened to a 256×256 matrix of 0–1 heights. So an image→heightfield pipeline already exists in your setup (the converter itself won't be a .scad file, so I can't see it).
+Now let me confirm BOSL2's sampling convention from the built-ins rather than assuming it:Conventions confirmed: values in [0,1], samples at i/n, wrapping, no duplicated edge row (trunc_pyramids has an all-zero row 0/col 0 that meets the next tile's). One more check — the module built for previewing a single tile flat:Everything checks out, including a subtlety worth knowing: tex_extra defaults to 1 for heightfields because BOSL2 appends the wrapped line itself — which is exactly right for periodic data like this, so leave it alone.
+Here's the first file — one engine plus the five patterns:Plan mode is on, so I can't create the files — here's exactly what I'd add, and the one thing I'd want to verify by rendering afterward.
+The approach
+One engine, driven by a weave draft: a rows × cols matrix where draft[r][c] = 1 means warp strand c passes over weft strand r. Plain, twill, herringbone and basket are all just different drafts of the same generator — only triaxial needs its own function, because three strand families at 60° aren't expressible as a two-family matrix.
+The height at any point is max(warp_surface, weft_surface), where each strand's centreline undulates between "over" and "under" via a smooth wrapping interpolation of its own column/row of the draft. Equal neighbours in that interpolation produce a flat run, which is what makes a 2/2 twill ride across two strands instead of peaking over each one.
+Two details I pinned down from the built-ins rather than guessing:
+Samples sit at i/n and wrap — texture("trunc_pyramids") has an all-zero row 0 and column 0 that meet the next tile's. So no duplicated edge row, and tex_extra stays at its default of 1.
+I sample at (i+0.5)/n, a half-sample offset. Without it, samples land exactly on strand edges where the cross-section is 0, giving a one-sample-deep crack down every strand boundary.
+weave_textures.scad
+Deliberately no BOSL2 dependency — plain OpenSCAD, so include order doesn't matter and nothing can clash with BOSL2's own names.
+// ------------------------------------------------------------------ helpers
+
+// Positive modulo, so negative twill shifts behave.
+function _wv_mod(a, m) = a - m * floor(a / m);
+
+// Smooth, wrapping interpolation of list v at fractional index t.
+// Equal neighbours produce a flat run, which is what lets a 2/2 twill ride
+// across two strands instead of peaking over each one individually.
+function _wv_blend(v, t) =
+    let(
+        nv = len(v),
+        i0 = floor(t),
+        f  = t - i0,
+        a  = v[_wv_mod(i0,     nv)],
+        b  = v[_wv_mod(i0 + 1, nv)]
+    )
+    a + (b - a) * (1 - cos(180 * f)) / 2;
+
+// Strand cross-section: 1 at the centre, 0 at both edges.  u is the offset
+// from the strand centre in half-width units, so |u| < 1 is inside the
+// strand.  strand_round = 1 gives a round cord; smaller values flatten it
+// towards a tape with rounded edges.
+function _wv_xsec(u, strand_round) =
+    abs(u) >= 1 ? 0 : pow(cos(90 * u), strand_round);
+
+
+// ------------------------------------------------------------- the engine
+
+// width -- strand width as a fraction of the strand pitch.  1 means the
+//          strands touch, which is how a real basket is woven and which
+//          keeps the surface continuous.
+// amp/thick -- rise-and-fall vs strand thickness.  Keep amp + thick = 1 and
+//          the peak lands exactly on 1.0, which is what tex_depth expects.
+function weave_heightfield(draft, n=32, width=1, amp=0.55, thick=0.45,
+                           strand_round=0.65) =
+    let(
+        rows = len(draft),
+        cols = len(draft[0]),
+        nx   = cols * max(1, round(n / cols)),
+        ny   = rows * max(1, round(n / rows)),
+        // Elevation targets per strand: +1 where it rides over, -1 under.
+        warpv = [for (c = [0:cols-1]) [for (r = [0:rows-1]) draft[r][c] ?  1 : -1]],
+        weftv = [for (r = [0:rows-1]) [for (c = [0:cols-1]) draft[r][c] ? -1 :  1]]
+    )
+    [ for (j = [0:ny-1])
+        let(
+            // Half-sample offset keeps every sample strictly inside a strand
+            // instead of landing on an edge, where a crack would appear.
+            y  = (j + 0.5) / ny,
+            vy = y * rows,
+            r  = floor(vy),
+            uf = (vy - r - 0.5) * 2 / width,
+            sf = _wv_xsec(uf, strand_round)
+        )
+        [ for (i = [0:nx-1])
+            let(
+                x  = (i + 0.5) / nx,
+                vx = x * cols,
+                c  = floor(vx),
+                uw = (vx - c - 0.5) * 2 / width,
+                sw = _wv_xsec(uw, strand_round),
+                zw = sw <= 0 ? 0
+                   : 0.5 + amp * _wv_blend(warpv[c], vy - 0.5) / 2
+                         + thick * sw / 2,
+                zf = sf <= 0 ? 0
+                   : 0.5 + amp * _wv_blend(weftv[r], vx - 0.5) / 2
+                         + thick * sf / 2
+            )
+            // Whichever strand is on top at this point is what you see.
+            max(zw, zf)
+        ]
+    ];
+
+
+// ----------------------------------------------------------------- drafts
+
+plain_draft = [[1,0],[0,1]];
+
+// Over `over`, under `under`, stepping `shift` strands each row.
+// twill_draft(2,2) is the classic diagonal; twill_draft(3,1) is steeper.
+function twill_draft(over=2, under=2, shift=1) =
+    let(p = over + under)
+    [ for (r = [0:p-1]) [ for (c = [0:p-1])
+        _wv_mod(c - shift * r, p) < over ? 1 : 0 ] ];
+
+// A twill whose diagonal reverses every `blk` warp strands, so the ridges
+// zigzag.  The reversal line is the chevron point.
+function herringbone_draft(over=2, under=2, blk=4) =
+    let(p = over + under)
+    [ for (r = [0:p-1]) [ for (c = [0:2*blk-1])
+        (c < blk ? _wv_mod(c - r, p) : _wv_mod(c + r, p)) < over ? 1 : 0 ] ];
+
+// Plain weave on groups of `pair` adjacent strands.  Each strand in a pair
+// still reads individually, since each gets its own cross-section.
+function basket_draft(pair=2) =
+    let(nn = 2 * pair)
+    [ for (r = [0:nn-1]) [ for (c = [0:nn-1])
+        _wv_mod(floor(r/pair) + floor(c/pair), 2) < 1 ? 1 : 0 ] ];
+
+
+// --------------------------------------------------- triaxial / hex weave
+
+// Three families at 0, 60 and 120 degrees, leaving the hexagonal holes of a
+// split-cane basket.  Two constraints fall out of the maths:
+//  * the repeat is 1 wide by sqrt(3) tall, so it needs tex_size=[s, s*sqrt(3)]
+//  * `strands` must be a multiple of 4 for the tile to meet itself
+// width defaults below 1 on purpose: three overlapping families at full
+// width would leave no holes, and the holes are the point.
+function triaxial_heightfield(n=64, strands=4, width=0.72, amp=0.55,
+                              thick=0.45, strand_round=0.65) =
+    let(
+        p  = sqrt(3) / strands,   // pitch, measured across the strands
+        L  = 2 / strands,         // undulation period along a strand
+        nx = n,
+        ny = round(n * sqrt(3))
+    )
+    [ for (j = [0:ny-1])
+        let(y = (j + 0.5) / ny * sqrt(3))
+        [ for (i = [0:nx-1])
+            let(
+                x = (i + 0.5) / nx,
+                zs = [ for (k = [0:2])
+                    let(
+                        ang    = 60 * k,
+                        across = -sin(ang) * x + cos(ang) * y,
+                        along  =  cos(ang) * x + sin(ang) * y,
+                        u  = across / p,
+                        s  = (u - floor(u) - 0.5) * 2 / width,
+                        xs = _wv_xsec(s, strand_round),
+                        e  = sin(360 * along / L + 120 * k)
+                    )
+                    xs <= 0 ? 0 : 0.5 + amp * e / 2 + thick * xs / 2
+                ]
+            )
+            max(zs)
+        ]
+    ];
+
+
+// ------------------------------------------------------ ready-made tiles
+
+plain_weave       = weave_heightfield(plain_draft,              n=32);
+twill_weave       = weave_heightfield(twill_draft(2,2),         n=48);
+herringbone_weave = weave_heightfield(herringbone_draft(2,2,4), n=64);
+basket_weave      = weave_heightfield(basket_draft(2),          n=48);
+triaxial_weave    = triaxial_heightfield();
+
+// Natural tile aspect (x/y), for tex_size = [10*aspect, 10].
+plain_weave_aspect       = 1;
+twill_weave_aspect       = 1;
+herringbone_weave_aspect = 2;
+basket_weave_aspect      = 1;
+triaxial_weave_aspect    = 1 / sqrt(3);
+The aspect constants matter. Herringbone's tile is 8 strands wide and 4 tall; squeezed into a square tex_size the strands come out twice as wide as they are tall. Triaxial's tile is 1 × sqrt(3). Hence tex_size = [10*herringbone_weave_aspect, 10].
+weave_preview.scad — all five side by side, flat
+include <BOSL2/std.scad>
+include <weave_textures.scad>
+
+tile      = 40;
+tex_depth = 3;
+reps      = 3;
+
+texes   = [plain_weave, twill_weave, herringbone_weave, basket_weave, triaxial_weave];
+names   = ["plain", "twill", "herringbone", "basket", "triaxial"];
+aspects = [plain_weave_aspect, twill_weave_aspect, herringbone_weave_aspect,
+           basket_weave_aspect, triaxial_weave_aspect];
+
+xdistribute(spacing = tile * 1.3)
+    for (k = [0:len(texes)-1])
+        union() {
+            textured_tile(texes[k], [tile, tile],
+                          tex_size  = [tile/reps * aspects[k], tile/reps],
+                          tex_depth = tex_depth,
+                          style     = "min_edge");
+            back(tile/2 + 5) text3d(names[k], size=4, h=1, anchor=CENTER);
+        }
+Basket1.scad — pick the weave from the Customizer
+Keep the diag_weave_vnf.tex include so your existing VNF stays available, add include <weave_textures.scad>, and add:
+weave = "twill";  // [diag, plain, twill, herringbone, basket, triaxial]
+
+tex = weave=="plain"       ? plain_weave
+    : weave=="twill"       ? twill_weave
+    : weave=="herringbone" ? herringbone_weave
+    : weave=="basket"      ? basket_weave
+    : weave=="triaxial"    ? triaxial_weave
+    :                        diag_weave_vnf;
+
+asp = weave=="herringbone" ? herringbone_weave_aspect
+    : weave=="triaxial"    ? triaxial_weave_aspect
+    :                        1;
+then change the sweep to:
+up(1) rotate_sweep(path, caps=true, texture=tex, angle=360,
+         tex_size=[tex_size.x * asp, tex_size.y],
+         convexity=12, tex_depth=2.5, style="min_edge");
+Two changes beyond the swap: style="min_edge" (ignored for your VNF, but it controls how heightfields get triangulated and is what avoids triangulation artifacts), and tex_depth down from 5 to 2.5 — at tex_size=[10,10] a depth of 5 exaggerates the cliff where an over strand crosses an under one.
+The honest caveat
+A heightfield cannot make a strand genuinely pass under another — there are no undercuts in a height map. You get the over strand standing proud and the under strand dipping beneath it, which reads convincingly as a weave but is a relief, not an interlace. That's almost certainly why diag_weave_vnf is a VNF (36 points, 32 faces). If you want true interlacing for any of these, that's a second, heavier piece of work: sweeping a strand profile along an undulating path and building a VNF tile per pattern. Worth deciding after you've seen these.
+Switch out of Plan mode and I'll create all three. Then I want to render weave_preview.scad and actually look at it — the four draft-based patterns I'm confident in, but the triaxial one I'd like to see before trusting: its three families are given 120° of phase so one rides highest at each crossing, which should look right but isn't a strict over-under-over cycle, and strands must be a multiple of 4 or the tile won't meet itself.
+Mode: Accept Edits.
+Mode: Auto.
+ 
+You: continue
+Applied: Procedural plain/twill/herringbone/basket/triaxial weave heightfield textures for BOSL2 sweeps, with no BOSL2 dependency. (weave_textures.scad)
+Applied: Lays out all five weave textures as flat labelled tiles, for comparing them side by side. (weave_preview.scad)
+Let me try creating the files — if Plan mode is still on the tool will refuse and I'll say so.Mode has changed — that one went through. Now the preview harness:I've proposed both files for your review:
+weave_textures.scad — the engine plus all five patterns. The design is one weave_heightfield() function driven by a weave draft (draft[r][c] = 1 means warp c rides over weft r), so plain, twill, herringbone and basket are just four different matrices fed to the same code. Triaxial gets its own function because three families at 60° can't be expressed as a two-family matrix. It has no BOSL2 dependency — plain OpenSCAD, so include order can't matter and no name can clash with BOSL2's.
+weave_preview.scad — the five laid out flat, labelled, same tile size and strand pitch so they're directly comparable. This exists mainly so the textures can be checked rather than assumed.
+Two things I verified against BOSL2's own built-ins rather than guessing, both of which would have produced visible defects:
+Wrapping convention. texture("trunc_pyramids") turned out to be [[0,0,0,0,0,0], [0,0.5,...], ...] — an all-zero row 0 and column 0 that meet the next tile's. So samples sit at i/n with no duplicated edge row, and tex_extra must stay at its default of 1 (BOSL2 appends the wrapped line itself). Had I duplicated the edge row, every tile boundary would show a doubled strand.
+Half-sample offset. I sample at (i+0.5)/n, not i/n. On the plain grid, samples land exactly on strand edges where the cross-section evaluates to 0 — a one-sample-deep crack down the centre of every strand boundary.
+I've deliberately not touched Basket1.scad yet. The sensible order is to look at the flat tiles first, because the triaxial one is the one I'd want to see before trusting: its three families get 120° of phase so one rides highest at each crossing, which should read correctly, but it's an approximation of a real triaxial interlace rather than the strict over-under-over cycle, and strands has to be a multiple of 4 or the tile won't meet itself (that constraint falls out of the periodicity — family 1's travel per tile width is N/4 undulation periods).
+Once you accept these, render weave_preview.scad and I'll inspect it from above, measure anything that looks off, and iterate — then apply the Basket1.scad change (Customizer dropdown, style="min_edge", tex_depth 5 → 2.5) with whatever corrections the preview turns up.
+ 
+You: That code stacks them all atop each other.  Add a customizer option to show only one at a time.
+Applied: Add a pattern Customizer dropdown to show one weave at a time, and fix the stacking caused by a for loop counting as one child of xdistribute. (weave_preview.scad*)
+That's not a spacing problem — it's a real bug, and a classic OpenSCAD one. A for loop used as a child counts as one child (it wraps its iterations in a group), so xdistribute saw a single child and had nothing to distribute. Everything landed at the origin.
+Let me get the file's id and fix both things at once.Now the fix — a pattern dropdown, and manual positioning instead of the distributor:I've proposed the rewrite of weave_preview.scad.
+The dropdown: pattern = "all" with [all, plain, twill, herringbone, basket, triaxial], so you can isolate one weave or see the set. It's driven off the names list rather than a chain of ifs — shown resolves to either every index or the single matching one, and an assert catches a typo'd name instead of silently rendering nothing.
+The stacking fix: I dropped xdistribute() and positioned the tiles by hand with right(). The cause was that a for loop used as a child is one child in OpenSCAD — it groups its iterations — so the distributor had nothing to spread and put all five at the origin. (The usual way around it is xcopies(n=...) with $idx, but explicit right() is clearer here and handles the single-tile case with no special-casing: (n - (len(shown)-1)/2) centres whatever is shown, so one tile sits at the origin and five straddle it.)
+Worth noting this is the same operand-grouping wrinkle that BelfrySCAD's children(separate=true) extension exists to work around — a block only gets its children as separate statements if it asks.
+Once it's in, render it and I'll look at the result from above. The four draft-based weaves should be sound; triaxial is the one I want to see, and it's now trivial to inspect on its own with pattern = "triaxial".
+ 
+You: Triaxial look odd.    I like these to me somewhat more open weave patterns so that there are open areas as with diag_weave_vnf.tex
+Applied: Open woven textures as VNF tiles with real holes, generalising diag_weave_vnf's ramped-slab construction to any weave draft. (weave_open.scad)
+Applied: Preview the open VNF weave tiles directly, with no backing layer so the holes are visible; drop the broken triaxial heightfield. (weave_preview.scad)
+Let me actually look at what you're seeing, and at the same time settle a key question about diag_weave_vnf.That's clearly wrong — lumpy blobs, no coherent strands, and crucially no holes at all. Your second point explains why, and it's the more important of the two.
+Let me look at how diag_weave_vnf is actually built, since it's the model to follow:Now I can see both problems clearly, and the second one is decisive.
+diag_weave_vnf works like this: 36 points at z ∈ {0, 0.5, 1}, forming 4 strand slabs. Each is a prism of z-thickness 0.5 whose footprint is a hexagon spanning one corner of the tile, and it ramps from z∈[0,0.5] at its entry edge to z∈[0.5,1] at its exit edge. Faces [0,1,5], [1,2,4,5]… — and critically, there is no end cap: no face [0,1,7,6] closing the strand at the tile boundary. The strands run open into the neighbouring tile, and whatever the four of them don't cover is a genuine hole.
+That's why your triaxial can't have open areas — and neither can any of the other four. A heightfield is a displacement of a closed surface. Every sample has exactly one height; there is no way to express "nothing here". It can only ever be relief. The holes you want require a VNF tile, which is precisely why the file you already had is one.
+So the fix isn't to tune the triaxial — it's to build these as VNF tiles. Here's the construction, which generalises diag_weave_vnf's trick to any draft:And the preview, reworked to show the VNF tiles directly — tiled with vnf_polyhedron and no base layer, since any backing would fill the very holes we're trying to see:I've proposed weave_open.scad (new) and a rework of weave_preview.scad.
+What the open tile does, generalising what I found in your file: each strand is a slab of Z-thickness 0.5 that sits in the lower half over some crossings and the upper half over others, ramping between them — exactly diag_weave_vnf's z ∈ {0, 0.5, 1} scheme, but driven by a draft matrix so any weave can be expressed. Warp and weft are always on opposite halves at a crossing, so they meet on the z=0.5 plane and weld rather than interpenetrating. Strands are left uncapped at the tile boundary so they run into the next tile, and everything they don't cover is a hole.
+Two design points that aren't obvious and that I got wrong on the first pass in my head:
+The plateau is load-bearing. Each strand stays flat across the full width of whatever it's crossing and ramps only in the gap. My first instinct was a smooth cosine undulation across the whole pitch — but I worked the numbers and at 0.4 of a pitch from a crossing centre the warp has already climbed to z ∈ [0.33, 0.83] while the weft there is still at [0, 0.5]. They overlap, the mesh self-intersects. The plateau makes overlap impossible by construction.
+thick must stay at 0.5. It's what makes the two halves meet exactly on z=0.5. Smaller and the warp never touches the weft, and the weave falls apart into loose strands rather than being one solid. I documented it rather than hard-coding it, but it's not really a free parameter.
+w is the openness knob you asked for — strand width as a fraction of pitch, so holes are (1-w)² of a cell. I defaulted it to 0.65; drop it toward 0.55 for a more open weave, and note it must stay below 1 or the ramps have nowhere to go.
+On triaxial: I left it out of the VNF set rather than ship something I don't believe in. Its problem isn't tuning — three families at 60° don't split into two Z halves, so the whole upper/lower construction above doesn't apply; it needs three levels and a genuinely different ramp scheme. Worth doing as its own piece once these four are right.
+Two things I want to verify once this is in, because neither is something I can settle by reading:
+Face winding. I used vnf_vertex_array(..., col_wrap=true, caps=false) so BOSL2 generates the faces, but whether my corner ordering yields outward normals or inverted ones is empirical. I exposed a reverse parameter on _wo_strand for exactly this. check_geometry reports disagreeing winding, so it'll tell us directly.
+Whether the z=0.5 weld actually holds through BOSL2's texture mapping and Manifold's union — touching-but-not-overlapping shells are the fragile case.
+Render it with kind="open" and I'll check both, then apply the Basket1.scad change.
+ 
+You: Mesh isn't valid and sample spacing got weird.
+Applied: Preview weaves on a rotate_sweep shell like the basket uses, instead of bare open VNF tiles that can never be closed solids. (weave_preview.scad)
+Let me gather the actual evidence rather than guess.Both symptoms have the same root cause, and the good news is that the tiles themselves are correct — it's my preview harness that's wrong.
+Look at the boundary-edge counts: 32, 64, 96, 64. Those are exactly what the design predicts:
+pattern
+strands
+× 2 ends × 4 edges
+reported
+plain
+2 warp + 2 weft = 4
+32
+32 ✓
+twill
+4 + 4 = 8
+64
+64 ✓
+herringbone
+8 + 4 = 12
+96
+96 ✓
+basket
+4 + 4 = 8
+64
+64 ✓
+
+Not one extra boundary edge. Every strand tube is closed except at the two ends that are deliberately left uncapped so they run into the next tile. So the winding and face generation are right.
+The error is that I previewed the bare tiles with vnf_polyhedron. A single open tile can never be a valid solid — being open at the boundary is the whole point. Nine tiles stamped side by side stay nine separate open polyhedra; they never stitch. I was asking for the one thing the design guarantees won't happen.
+The spacing weirdness is the second half of it: I set swatch = cell*reps assuming square tiles, but herringbone's tile is twice as wide, so its swatch is 84mm against everyone else's 42 and it overlapped its neighbours. The asymmetric bounds (-99.05 to 113.05) are that overlap.
+The fix is to let BOSL2's texture machinery do the stitching, on a surface of revolution — which is also exactly what your basket does, so it tests the real path:I've proposed the reworked weave_preview.scad. No change to weave_open.scad — the tiles were never the problem.
+What changed: each swatch is now a woven tube built by rotate_sweep() of a straight open path, the same construction Basket1.scad uses. An open path gives a shell whose wall thickness is tex_depth, so holes go all the way through and you see daylight. BOSL2's texture machinery stitches tile to tile, which is the step my vnf_polyhedron grid skipped entirely.
+Radius is now fixed for all four patterns, so herringbone's double-width tile just gets fewer repeats around instead of producing a double-width swatch that overran its neighbours. pitch is derived from rad, so the layout can't drift out of sync with the geometry the way swatch = cell*reps did.
+The thing worth taking away: "mesh is not closed" on a bare weave tile isn't a defect to fix — it's the design working. Those 32/64/96/64 counts are the only edges that should be open, and if you ever see a count that isn't strands × 8, that's a genuine bug in the tile. It's a useful invariant to check against.
+I also dropped textured_tile for the open kind. It would render, but its base layer sits under the texture and plugs every hole.
+Once this lands, render with kind="open" and I'll check it — specifically whether caps=true closes the shell into a valid solid (that's the remaining unknown; it has to close an annular rim, not a disc), and whether the z=0.5 weld between warp and weft survives the mapping. check_geometry will answer both. Then Basket1.scad.
+ 
+You: Purple areas are wound backwards, so the polyhedra are inside out.
+Applied: Fix inverted warp strands: reverse the warp cross-section order so both families wind with their normals along the direction of travel. (weave_open.scad)
+Good catch — and that's a specific, diagnosable asymmetry. Let me see which family is inverted.That's the structure working — real holes, visible daylight, correct over/under interlace. And the inversion is exactly the asymmetry I should have caught when I wrote it.
+The gold faces are the horizontal strands (weft), the purple ones vertical (warp). Here's why, from the vertex order:
+Weft corners [s,a0,z0] → [s,a1,z0] → [s,a1,z1]: edges +ŷ then +ẑ, so the normal is ŷ × ẑ = +x̂ — pointing along the direction of travel (+x).
+Warp corners [a0,s,z0] → [a1,s,z0] → [a1,s,z1]: edges +x̂ then +ẑ, so the normal is x̂ × ẑ = −ŷ — pointing against travel (+y).
+Opposite handedness. I wrote the two families by mirroring the coordinate swap but not the traversal direction, so exactly one of them had to come out inside out. reverse=true globally wouldn't fix it — it would just swap which family is purple.weave_open.scad isn't open in a tab, so I can't do a surgical replace on it — I'll re-propose the file with the fix. The only functional change is the warp corner order:I've proposed the corrected weave_open.scad. The functional change is one line — the warp cross-section now runs a1 → a0 instead of a0 → a1:
+warp ? [[a1,s,z0], [a0,s,z0], [a0,s,z1], [a1,s,z1]]
+     : [[s,a0,z0], [s,a1,z0], [s,a1,z1], [s,a0,z1]]
+Now both families traverse their cross-section with the same handedness relative to their own travel direction, so both normals point along travel and vnf_vertex_array generates consistently outward faces.
+I also wrote the derivation into the comment, because the mistake is invisible on inspection — the two lines look like a correct coordinate swap, and swapping coordinates without also reversing the traversal silently flips the handedness. And I recorded the boundary-edge invariant (strands × 8) in the header, since that number turned out to be the cheapest way to tell a working tile from a broken one.
+Worth noting what this says about the earlier "mesh isn't valid" report: those warnings were genuinely just the open-by-design tiles, and there was a real winding bug underneath, but the warnings weren't pointing at it. The winding only became visible once the geometry was rendered as a shell where front and back faces could be told apart.
+Render it again and I'll verify — I'll run check_geometry this time rather than judging by colour, since it reports disagreeing winding directly and will also tell us whether caps=true closed the annular rim and whether the z=0.5 weld between warp and weft held. If that comes back clean, Basket1.scad is a small edit and we're done.
+ 
+You: 5 instances of this warning in the console:  polyhedron: the solid is inside out -- every face is wound backwards; drawing it turned right side out. Reverse the point order of every face to fix it in file ../../../../../OpenSCAD/Libraries/BOSL2/builtins.scad,
+Applied: Fix winding for real: both strand families now wind with normals against travel, which is the direction vnf_vertex_array needs for outward faces. (weave_open.scad)
+Decisive evidence: both families are now consistent, and all of it is backwards. So "normals along travel" is the wrong convention — it's "against travel" that vnf_vertex_array wants. I flipped the wrong family last time (which also means my reading of the colours in that image was backwards: the gold strands were the warp, not the weft).Still not open in a tab, so re-proposing the file. Only _wo_strand's vertex order and its comment change:I've proposed the corrected weave_open.scad. The warp goes back to its original order and the weft is the one that flips:
+warp ? [[a0,s,z0], [a1,s,z0], [a1,s,z1], [a0,s,z1]]   // normal -Y, against travel
+     : [[s,a1,z0], [s,a0,z0], [s,a0,z1], [s,a1,z1]]   // normal -X, against travel
+So in the very first version the warp was already right and the weft was wrong — I flipped the correct one. The global "every face is wound backwards" was the useful signal: it proved the two families finally agreed, and that the agreed-on direction was the wrong one. One more flip of both, which is what reversing the weft back to match the warp amounts to.
+I've written both failure modes into the comment, because they look nothing alike from the console and I'd rather the next person not rediscover them:
+Families disagree → half the strands render with backface colour, no warning at all, because each polyhedron is individually consistent.
+Families agree but inverted → the explicit "the solid is inside out" warning, and the evaluator silently draws it right way out, so the render looks fine.
+The second is the one to watch for. It self-corrects on screen, so it would have shipped unnoticed into an STL if you hadn't been reading the console.
+Render once more and I'll run check_geometry to confirm — clean winding, plus the two things still unverified: whether caps=true properly closes the annular rim, and whether the z=0.5 weld between warp and weft holds through Manifold's union. Those are the last unknowns before Basket1.scad.
+ 
+You: What is the variable that conrols "openness"?   I don't see anything in the customizer.
+Applied: Expose openness and ramp_steps in the Customizer by building the open tiles from drafts at point of use instead of using the include-time constants. (weave_preview.scad)
+Right — that's a real gap in what I shipped, not just a discoverability problem. The knob is w in weave_open_vnf(draft, w=0.65, thick=0.5, steps=1), but it's a function parameter, and the ready-made tiles bake in the default at include time:
+plain_open = weave_open_vnf(wo_plain_draft);   // w is never surfaced
+So there's nothing for the Customizer to find. Let me confirm what it actually sees:Confirmed — the Customizer sees only weave_preview.scad's own top-level variables. Nothing from an included file appears, and in any case the tiles are built at include time with w already baked in, so there was no value to expose. Two separate reasons it couldn't have worked.
+The fix is to build the tiles from the drafts at the point of use, with the width as a real parameter:I've proposed the change. The answer to your question is w in weave_open_vnf(draft, w=0.65, ...) — strand width as a fraction of the strand pitch — but it genuinely wasn't reachable, for two independent reasons:
+The ready-made tiles (plain_open, twill_open, …) are evaluated when the file is included, with w already fixed. Changing anything afterwards couldn't affect them.
+The Customizer only shows top-level variables of the main script — I confirmed with list_parameters that nothing from weave_textures.scad or weave_open.scad appears. So even a top-level w in the included file would have stayed invisible.
+So the preview now builds its tiles from the drafts rather than using those constants, which is what makes the control live.
+I inverted the sense and renamed it. The Customizer exposes openness, where higher means airier, and the generator gets w = 1 - openness. Exposing w directly would have been a knob where lower means more open — a trap worth avoiding. Default openness = 0.35 reproduces exactly what you've been looking at (w = 0.65).
+I also added ramp_steps, since it was equally buried: 1 gives the straight ramps diag_weave_vnf has, higher values a softer cord-like undulation.
+One cleanup while I was in there: the tile aspect ratios are now derived as len(d[0]) / len(d) instead of the hardcoded 1, 1, 2, 1. The aspect simply is the draft's shape in strands, so a new draft can't disagree with a restated constant.
+The openness slider has no effect when kind = "solid" — a heightfield cannot have holes, which is the whole reason the open VNF variant exists. I noted that in its description so the control doesn't look broken.
+ 
+You: Two things:   Can segments per ramp go higher?    And can you add another slider that rounds the "sides" of each strand.  Rignt now, viewed in cross section they are sharp ractangles.
+Applied: Add a rounded-rectangle strand cross-section (strand_round/round_segs) in place of the hard-edged four-corner bar. (weave_open.scad)
+Applied: Widen the ramp_steps range and add strand_round / round_segs sliders. (weave_preview.scad)
+Applied: Pass the new rounding parameters through to the tile generator. (weave_preview.scad*)
+Both are good asks. The first is a slider range; the second needs a real change to the cross-section.
+Right now each station emits exactly four corners — a0/a1 × z0/z1 — so the strand is a hard-edged rectangular bar by construction. To round it I need to replace those four points with a proper rounded-rectangle profile and sweep that.I've proposed changes to both files.
+Segments per ramp: nothing in the code ever capped it — only the slider did. Range is now [1:1:16], default raised to 4. Worth knowing what it actually controls, though: the ramp shape is already a cosine ease ((1-cos(180*f))/2 in _wo_level), so steps only sets how finely that curve is sampled. It's not getting smoother in shape past about 8, just heavier — so if a higher value isn't visibly helping, that's why.
+Rounded strands: this needed a genuine change. The old code emitted literally four points per station (a0/a1 × z0/z1), so a sharp rectangular bar was baked into the structure. There's now a _wo_profile() that returns a rounded-rectangle cross-section, and the strand sweeps that instead. strand_round goes 0 (the old sharp bar) to 0.8, with round_segs controlling corner smoothness.
+Three things I'd flag:
+I capped the slider at 0.8, deliberately. Rounding eats into the flat on the strand's top and bottom — and that flat is exactly what warp and weft weld along at z=0.5. At strand_round = 1 there's no flat left, contact becomes a tangent line, and the weave would fall apart into unjoined strands. Worth backing off if joins start looking thin.
+I built the profile by hand rather than calling rect(rounding=). After two winding bugs, I didn't want to assume BOSL2's corner ordering. The profile is CCW by construction, the warp takes it as-is and the weft reversed — the relationship already proven correct.
+The fillet will be elliptical, not circular. The tile is a unit cube scaled by tex_size in XY and tex_depth in Z, and those differ (14mm vs 4mm in the preview), so a circular fillet in tile space can't stay circular. It reads fine as a rounded edge; it just isn't a true radius.
+One knock-on: the boundary-edge invariant I documented earlier (strands × 8) only held for a 4-point section. With rounding it becomes strands × 2 × (4 × (round_segs+1)), so don't be alarmed when that number jumps — I updated the header note.
+ 
+You: Strand rounding on horizontal strands looks ok, vertical strands still seem quite square.
+Applied: Add a strand_samples control feeding rotate_sweep's tex_samples, which was quantising the warp cross-section to 2 points. (weave_preview.scad*)
+Applied: Pass tex_samples scaled by the draft's column count so every pattern gets the same points per strand. (weave_preview.scad*)
+Let me look rather than speculate — a left/right asymmetry like that usually has a specific mechanism.Now I can see it precisely: the horizontal strands are smoothly rounded, while the vertical ones have about two flat facets across the face with crude corners. The rounding is in the tile for both — the profile is shared — so this is a sampling loss, not a geometry difference.
+The mechanism: for a vertical (warp) strand the rounding runs around the circumference, and that's the direction rotate_sweep discretizes. For a horizontal (weft) strand the rounding runs axially, which isn't. Let me confirm the right knob:Found it — and the image shows it directly. Look at the vertical strands: about two flat facets across each one. That's not a coincidence.
+From the docs: tex_samples — "Minimum number of 'bend points' to have in VNF texture tiles. Default: 8". That's 8 subdivisions per tile, across the circumference. The twill tile contains 4 warp strands, so each vertical strand gets 8 ÷ 4 = 2 points across it — exactly what's in the picture.
+The weft strands escape this entirely: their cross-section runs along the path, which is subdivided by the tile's own stations (a couple of dozen), not by tex_samples. Hence smooth horizontals, blocky verticals. The rounding is in the tile for both; only one direction survives the mapping.I've proposed both edits to weave_preview.scad.
+The cause wasn't the rounding — it was the mapping. Both families get the identical cross-section from _wo_profile(); I checked the arithmetic and for a square draft the radii come out exactly equal in model units. What differs is which direction survives being mapped onto the surface of revolution:
+Warp (vertical): cross-section runs around the circumference — the direction rotate_sweep discretises, at tex_samples points per tile. Default 8, divided among 4 warp strands = 2 points per strand. The rounding is in the tile; it just has nowhere to land.
+Weft (horizontal): cross-section runs along the path, subdivided by the tile's own stations — a couple of dozen points. Untouched.
+So no amount of round_segs would have fixed the verticals. The corner segments were being generated and then quantised away.
+strand_samples defaults to 8 points per strand, and I scale it by the draft's column count (len(drafts[k][0]) * strand_samples) rather than setting tex_samples flat — otherwise herringbone's 8 warp strands would get half the resolution of twill's 4 from the same number. Per-strand is the quantity that should be constant.
+Worth noting this is a use-site parameter, not a property of the tile — so Basket1.scad will need it too when we get there, and it's the kind of thing that silently reverts to blocky if omitted.
+Two things to watch when you render: this multiplies the circumferential vertex count (8 points/strand × 4 strands × 10 tiles ≈ 320 around, versus 80), so expect it to be slower — back strand_samples off if it's painful.
+And if the verticals come out round but still not quite matching the horizontals, there's a second, smaller effect I found while analysing this: the fillet radius is computed in tile units, but tile units are anisotropic (14mm per unit in XY, 4mm in Z here). That makes every fillet a wide shallow ellipse — about 20% of the strand width but only 6.5% of its thickness. Fixable by deriving the radius from tex_depth/tex_size, but it affects both families equally, so let's see whether it's even visible once the sampling is right.
+ 
+You: WARNING: polyhedron: mesh is not closed -- 210 boundary edge(s), first at [25.1853, 0, 29.1382] - [23.3781, 0, 29.1382]; drawing the object as an open surface rather than a solid -- nothing is patched. hull() can still use its points, but it cannot take part in union/difference/intersection in file ../../../../../OpenSCAD/Libraries/BOSL2/builtins.scad, line 88, from weave_preview.scad, line 120
+Applied: Fix duplicate station at v=0 when ramp steps is even, which put degenerate faces on the tile seam and left the mesh open. (weave_open.scad)
+That's a new failure and the coordinates are specific: y = 0, x ≈ 23.4–25.2 (inside the wall, which spans 22.28–26.28), z ≈ 29.1 (mid-height, not a rim). rotate_sweep starts at the X+ axis, so that's the seam where the sweep closes on itself — not the caps, not the tile interiors.
+Let me see the whole picture before changing anything:One warning, one swatch, 47 seconds. And I can tell you exactly what happened — I introduced this two turns ago when I changed ramp_steps's default from 1 to 4.
+Look at _wo_stations(). A ramp sample sits at r + 0.5 + hw + (1-2*hw)*s/steps. Setting that equal to r+1 and solving gives s/steps = 1/2 — so whenever steps is even, one sample lands exactly on the integer v = r+1. For the last crossing that's v = nn, and _wo_mod(nn, nn) = 0, which collides with the 0 I explicitly prepend.
+Result: a duplicated station, hence a zero-length ring in the vertex array and a band of degenerate faces — sitting precisely at v = 0, which for a weft strand is x = 0, the seam. That's your y=0 coordinate. With ramp_steps = 1 (odd) the sample never landed there, which is why this never appeared before.Still not open in a tab, so re-proposing the file. The fix is confined to _wo_stations():I've proposed the fix. _wo_stations() now collects the brackets and the wrapped samples together and runs them through deduplicate(sort(all), eps=1e-9), so a sample landing on 0/nn collapses into the bracket instead of duplicating it.
+This was my bug, from the ramp_steps default change — not from tex_samples. The two landed in the same turn-pair, which made tex_samples look guilty. What actually gives it away is the location: y = 0 is the seam, and v = 0 is where a duplicated station had to be, because the duplicate arises from _wo_mod(nn, nn) = 0 wrapping onto the explicitly-prepended 0.
+It's a nasty shape of bug worth naming: it's parity-dependent. Odd steps never puts a sample on v = r+1, so 1, 3, 5 are all clean and 2, 4, 6 are all broken. The original default of 1 was fine by luck, not design. If you'd tried ramp_steps = 2 at any point earlier you'd have hit the same thing.
+Two side notes:
+tex_samples is still correct and still needed — keep it. It's what fixes the square verticals.
+47 seconds is mostly the sampling increase, but the degenerate faces weren't helping. If it's still slow after this, drop strand_samples from 8 to 5 or 6; the returns flatten out quickly once each strand has enough points to show its curvature.
+I also recorded the tex_samples requirement in the file header, since it's a use-site setting that Basket1.scad will need too and is invisible from the tile itself.
+Render again and I'll verify the mesh actually closes this time — check_geometry rather than eyeballing, which should now report a clean closed solid with no boundary edges and consistent winding.
+ 
+You: Read the console.  Are those warnings expeced
+Applied: Drop the eager tile constants so the file defines only functions and runs no BOSL2 at include time, making it silent when opened standalone. (weave_open.scad)
+No — those are not expected, and they're a real defect in my file.
+Every one of them is a BOSL2 function: vnf_vertex_array, vnf_join, sort, deduplicate, reverse. "Ignoring unknown function" means BOSL2 isn't in scope, and Render: no geometry produced confirms nothing survived.
+The traces say from weave_open.scad, line 240 — line 240 is plain_open = weave_open_vnf(...). So weave_open.scad is being evaluated as the active script, standalone. Opening a file triggers a render, and on its own it has no include <BOSL2/std.scad> — I deliberately left that out to avoid double-including BOSL2 alongside the main script.
+That decision was fine; eagerly computing four tiles at include time was not. Those constants are the only thing that calls BOSL2 at top level, so they're the only reason opening the file does anything at all. And they're already dead weight — the preview stopped using them when openness had to become adjustable, precisely because they bake their parameters in.
+So the fix is to delete them rather than to add the include:To answer directly: no, those warnings are not expected. They mean every BOSL2 call in weave_open.scad failed because BOSL2 wasn't in scope — the file was being rendered on its own, and it doesn't include BOSL2.
+I've proposed removing the eight plain_open / twill_open / *_aspect constants. The file now contains only function definitions and one literal list, so nothing executes at include time and opening it standalone is silent.
+Nothing else used them — the preview switched to calling weave_open_vnf(...) directly when openness needed to be adjustable, and derives the aspect as len(d[0])/len(d). They were already dead.
+Why not just add include <BOSL2/std.scad>? That would also silence it, but it pulls a second copy of BOSL2 into Basket1.scad, which already includes it. Keeping the file include-free is the better trade — the cost is that it must not call BOSL2 at load time, which is exactly the rule the eager constants broke. I've written that rule into the header as an explicit "don't add a top-level foo = weave_open_vnf(...) here".
+There's a general lesson worth keeping: a library file whose top level does real work can't be opened on its own. BelfrySCAD renders a file when you open it, so any include-time computation runs in a context the file wasn't designed for. Library files should define; scripts should execute.
+Note the render you just did was weave_open.scad, not the preview — so the duplicate-station fix from last turn is still unverified. Switch back to weave_preview.scad and render, and I'll check whether the seam closes with check_geometry.
+ 
+You: Read the console.
+Applied: Let strand_samples=0 mean BOSL2's default, so tex_samples can be A/B tested. (weave_preview.scad)
+Applied: Honour strand_samples=0 as BOSL2's default tex_samples. (weave_preview.scad*)
+Applied: Shrink the default swatch so the preview is fast enough to iterate on. (weave_preview.scad*)
+Identical warning, identical coordinates, and 47.088s against 47.237s before — that's not a changed mesh. Let me check what's actually on disk rather than assuming my fix landed.The fix is on disk and the result is byte-identical — so my parity theory was wrong. Let me get facts instead of theorising.pattern is "all", yet the bounds span one swatch (−26.25 to 26.25), not four. And the descriptions have changed — cell now reads "Pattern Size", around reads "TexReps X". You've edited this file, and I've been reasoning about my version of it. Let me read what's actually there.Your edits are only to the comments; the logic is mine. But two things don't add up: pattern = "all" should produce four swatches spanning roughly x ±124, and the bounds show one. One swatch, one warning. That smells like the render stopped at a warning limit (BelfrySCAD lets a "drawing the object as" warning finish the object it's about, then suppresses the rest).
+More importantly, my dedupe fix changed nothing, so the cause is elsewhere. Rather than theorise again, let me run a controlled test — same tile, varying only tex_samples, which is the one variable introduced just before this appeared:That timed out — the script itself takes 47s before my test even starts, which is a sign the preview's defaults are too heavy to diagnose with. Let me use the tool built for this question instead, on the geometry that's already rendered:check_geometry gives me the first solid facts:
+2 part(s) checked, 1 unsound.
+  part 1: NOT a closed manifold solid -- 210 boundary edges
+  part 2: closed manifold solid
+Merged for export: 464448 triangles
+Two parts — the tube and its text label. So only one swatch exists despite pattern = "all", which confirms the render is being cut short: BelfrySCAD stops at the warning limit, but lets a "drawing the object as" warning finish the object it refers to. That's Preferences ▸ Render ▸ "Stop rendering after N warnings" — raise it and you'll see all four.
+And 464,448 triangles for one tube is why this takes 47s. That's the real obstacle: it's too slow to iterate on, which is why my test timed out. Let me fix the diagnosability first.Here's what the console and check_geometry actually say, and where I've got to.
+Confirmed:
+The tube has 210 boundary edges; the text label (part 2) is fine. 464,448 triangles for a single swatch.
+Only one swatch rendered because the render stops at the warning limit — raise Preferences ▸ Render ▸ "Stop rendering after N warnings" to see all four.
+My duplicate-station fix is on disk (I read the file) and changed nothing — identical 210, identical coordinates, 47.088s vs 47.237s. That theory was wrong. The parity reasoning was sound in itself; it just wasn't this bug.
+Proposed: strand_samples = 0 now means "use BOSL2's default of 8", and I shrank the default swatch to 6×2 tiles. The size matters — at 464k triangles this is too slow to experiment on, which is exactly why my test timed out.
+The test I want: render once with strand_samples = 8, once with 0, and compare the boundary-edge count. That isolates the one variable introduced immediately before this appeared, and my fix didn't touch.
+I should be straight about the other candidate, because it may be the real answer and it's structural: caps=true may simply be unable to close an open weave. The cap is a flat disc whose rim must meet the texture's bottom edge — but an open weave's bottom edge isn't a closed curve, it's strand cross-sections separated by holes. There may be nothing to cap against. If that's it, the fix isn't a parameter; it's terminating the weave against a solid rim and base, the way your basket already has a cyl() underneath it.
+Worth checking: does Basket1.scad produce this warning too? diag_weave_vnf also leaves gaps at its tile edges, so if the caps hypothesis is right it should warn identically — and if it does, this was never something I introduced.
+ 
+You: Basket1.scad renders in 6.9 seconds with no warnings.   This with a very small pattern size that is rendered hundreds of times in a model much larger than our test tubes.   Do we need to start over and take a different approach?  Increasing the pattern size from 5x5 to 15x15 it renders in 1.283 seconds.
+Applied: Default ramp_steps to 1, matching diag_weave_vnf's straight ramps. (weave_preview.scad*)
+Applied: Default strand_round to 0, giving the 4-point cross-section diag_weave_vnf uses. (weave_preview.scad*)
+That's the most useful data point yet, and it rules out my last hypothesis. diag_weave_vnf closes fine with caps=true, at 5×5 on a bigger model, in 6.9s. So caps are not the problem and neither is the open-weave concept.
+No, don't start over — the approach is right. What I built is diag_weave_vnf's construction (ramped slabs, uncapped at the tile boundary) generalised to any draft. The concept is proven by the file you already had. What's wrong is my parameters, and the numbers are damning:
+tile
+points
+faces
+diag_weave_vnf
+36
+32
+mine, plain, current defaults
+~704
+~640
+mine, plain, minimal settings
+~96
+~80
+
+My defaults make a tile 20× heavier than yours, and a texture tile is instanced hundreds of times — so that multiplies through the entire model. Your own measurement says the same thing from the other side: 5×5 → 6.9s, 15×15 → 1.28s, i.e. cost scales with instance count, so tile size is the thing that matters most. 464,448 triangles for one test tube was never viable.
+Three of my defaults each multiply the tile: ramp_steps = 4 roughly doubles the stations, round_segs = 3 makes the cross-section 16 points instead of 4, and strand_samples = 8 multiplies the mapping on top. I added all three chasing appearance without ever checking the budget against the one working example sitting in your project.
+So let me cut back to diag_weave's complexity, which is also the decisive test:I've proposed ramp_steps = 1 and strand_round = 0. With strand_samples = 0 from the earlier proposal, that puts my tile at 96 points / 80 faces — the same order as diag_weave_vnf's 36/32, and a 4-point cross-section with straight ramps, exactly like yours.
+This is one render that answers the strategic question, which is why it's worth doing before anything else:
+Closes, and renders fast → the construction is sound and my defaults were the whole problem. We then add detail back one slider at a time, watching the triangle count, and stop at the budget. The rounding you asked for comes back as strand_round with round_segs = 1 or 2, costed honestly.
+Still 210 boundary edges at minimal settings → the defect is structural in how I build the tile, and that's when starting over is justified. I already know what I'd change: diag_weave_vnf has its strands share vertices where they meet (points 6, 7 and 11 belong to two strands at once), making one welded surface. Mine are eight independent tubes that merely touch at the z=0.5 plane with no shared vertices and no shared edges. That difference is real, I can see it in both meshes, and it's the obvious suspect for a mesh that won't close.
+I'd rather find out which before rewriting, because the two outcomes call for completely different work.
+One thing to set regardless: raise Preferences ▸ Render ▸ "Stop rendering after N warnings". At its current value you're only ever seeing the first swatch, which has been hiding whether the other three behave differently — and that's information I've been missing this whole time.
+ 
+You: It's set to NEVER.   I was just looking at one to speed thing up.   Here's the full set.  Read the console
+Applied: Expose strand thickness so the z=0.5 coplanar contact can be tested as the cause. (weave_preview.scad)
+Applied: Pass the diagnostic strand thickness through to the tile generator. (weave_preview.scad*)
+Good — that changes the picture materially. Four swatches, but only three warnings: one of them is a closed solid. So the construction can work; something pattern-dependent breaks the other three.
+Let me get the per-part breakdown rather than guess which:That's the clearest signal yet. Parts run tube, label, tube, label… left to right, so:
+swatch
+result
+plain
+closed manifold ✓
+twill
+120 boundary edges
+herringbone
+84
+basket
+288
+
+Plain is the only draft where the over/under alternates at every crossing. Twill, herringbone and basket all have runs of two (levels = [+1,+1,−1,−1]), so a strand stays on one level across two crossings in a row. That's the structural difference between the one that works and the three that don't.
+Here's what I think is happening, and it's the thing diag_weave_vnf does differently. At a crossing my warp and weft touch on the z=0.5 plane but share no vertices — the warp's underside and the weft's topside are two coplanar faces that cross each other, neither contained in the other. That's a T-junction, not a weld. diag_weave_vnf avoids it entirely: its strands share actual vertices (points 6, 7 and 11 belong to two strands at once), so there's one welded surface and no coplanar contact anywhere.
+Before I rebuild the tile around shared faces, there's a one-render test that settles it:To answer your question directly: no, don't start over — but the tile builder does need restructuring, and I now know roughly how.
+What the full set tells us: plain closes, the other three don't, and plain is the only draft whose levels alternate at every crossing. The others have runs of two. So this isn't random breakage; it's tied to strands that stay on one level across consecutive crossings.
+The test I've proposed: set strand_thick = 0.45 and render.
+All four become closed (as loose, unconnected strands — useless as a model, but closed) → the z=0.5 coplanar contact is the cause, confirmed. The fix is then to build crossings the way diag_weave_vnf does: the upper strand's underside and the lower strand's topside become the same face with the same vertices, so they weld instead of T-junctioning. That's a rewrite of _wo_strand/weave_open_vnf, not of the concept.
+Still broken at 0.45 → the contact is innocent, the defect is in how I lay out strands with repeated levels, and I'd go looking there instead.
+Either way it's one render and it tells us which of two quite different pieces of work to do.
+Two things worth saying plainly about how this went. I added ramp_steps, strand_round, round_segs and strand_samples chasing appearance without ever checking the tile budget against the working example sitting in your own project — diag_weave_vnf is 36 points and 32 faces, and I'd built something 20× that. Your 5×5-vs-15×15 timing made the cost model obvious in a way my test tubes never did. And I chased the duplicate-station theory to a fix that changed literally nothing, when reading the file and running check_geometry first would have shown that in one step instead of three.
+The per-pattern breakdown is the first evidence that actually discriminates between hypotheses, and it only appeared once all four rendered — I should have asked for that several turns ago rather than reasoning from a single swatch.
+ 
+You: Thickness set to 0.45.   Read the console.
+Applied: Minimal harness: draw one bare weave tile and echo its expected vs actual boundary-edge count. (weave_tile_test.scad)
+Hypothesis partially confirmed, and the residue is the interesting part:
+swatch
+thick 0.50
+thick 0.45
+twill
+120
+72
+herringbone
+84
+60
+basket
+288
+168
+
+Pulling the strands apart removed 48/24/120 edges — so the coplanar z=0.5 contact was a real cause. But it wasn't the only one, and the leftover matters more.
+At thick = 0.45 nothing touches, so every strand is an independent tube. A weft strand closes into a ring around the circumference; a warp strand is open only at the very top and bottom of the tube. Every remaining boundary edge should therefore be at z=0 or z=28. They're at z = 15.14 and z = 18.64 — mid-surface. Individual strand tubes have holes in them. That's more basic than anything about crossings, and it's a defect in the tile itself, not in how BOSL2 stitches tiles.
+I've been testing that through an 80-second sweep, which is why this has taken so many rounds. Let me check the tile directly:I've proposed weave_tile_test.scad — one bare tile, renders in milliseconds instead of 80 seconds.
+It echoes the expected boundary-edge count, (rows + cols) × 2 × points-per-section, so you can compare against what Check Geometry reports:
+actual == expected → the tile is sound, every opening is one that's meant to be there, and the fault is in how the sweep stitches tiles together.
+actual > expected → the tile has holes in it, and nothing I do to the sweep will help.
+Run it for twill (broken) and plain (the control that survives). Those two numbers decide which of two quite different rewrites is needed, and I'd rather know before writing either.
+The thick = 0.45 result was genuinely useful even though it didn't fully confirm: it removed 40% of the boundary edges, so welding the crossings is still worth doing — but it also proved that isn't the main fault, because what's left sits mid-surface where an independent tube should have no openings at all.
+The real lesson from this stretch is that I've been diagnosing a tile through an 80-second, four-swatch sweep with caps, texture mapping and stitching all in the path. Six rounds of that, when the tile is the thing in question and could have been examined on its own from the start. That's on me.
+ 
+You: Note the purple areas.   Read the console.
+Applied: Add a fast sweep mode with caps and sample toggles, so the stitching failure can be reproduced in about a second. (weave_tile_test.scad)
+Decisive. The echo and the warning agree exactly:
+EXPECTED boundary edges  = 64
+...mesh is not closed -- 64 boundary edge(s)
+The tile is sound. Every opening is one that's meant to be there — not one extra. So the holes in the swept model come from the stitching, not from the tile. That rules out the rewrite I was about to start.
+Two other things in that output. tile vertices = 320, faces = 576 against diag_weave_vnf's 36/32 — still ~10× heavier even at minimal settings, because I emit 10 stations per strand where diag_weave uses 2. And now the purple. Let me look:The purple is expected here — those patches are the uncapped strand ends at the tile boundary, so you're seeing the inside of each tube through its opening. Outer surfaces are all gold, which means the winding is right. (If the tile were inside-out it'd be the reverse: purple outside, gold in the openings.)
+So: tile sound, winding correct, 64 openings exactly as designed. The fault is in the sweep.
+And I can already see a candidate. At the tile's y-edge, plain's warp strands all sit at mid-depth (level 0), because their levels alternate so every edge lands mid-ramp. Twill's sit at +1, 0, −1, 0 — one strand's underside lies exactly on z=0, which is the base surface the cap attaches to. That's a coplanar contact with the cap, and it only happens for drafts with runs of two.
+Let me make the sweep testable at speed so we can settle it:Summary of where this now stands — the tile test settled the big question:
+The tile is correct. 64 expected, 64 actual, and the winding is right (purple only inside the open ends, never on an outer surface). So I'm not rewriting weave_open.scad around welded crossings — that would have been wasted work, and I was one step from starting it.
+The fault is in the sweep, and there's a concrete candidate that fits the plain-vs-rest split exactly. Plain's levels alternate every crossing, so every tile edge lands mid-ramp and all its warp strands sit at mid-depth there. Twill, herringbone and basket have runs of two, which puts some strands hard against z = 0 at the tile edge — and z = 0 is the base surface the untextured cap attaches to. Coplanar contact with the cap, in exactly the three drafts that fail.
+The harness I've proposed makes this testable in about a second instead of eighty, with mode = "sweep". The run that matters:
+mode = "sweep", pattern = "twill", sweep_caps = true → reproduce the failure small.
+Same with sweep_caps = false → the tube ends are then open by design, and the echo prints the exact count that implies. If the actual count equals that prediction and nothing more, the caps are the culprit and everything else is sound.
+If the caps are confirmed, the fix is a real design question rather than a bug hunt: an open weave has no continuous rim for a flat cap to attach to, so the vessel needs its weave terminated against actual geometry — a solid rim band at top and bottom, which Basket1.scad already half has with its cyl() base. That's also, I suspect, why your basket works: look at whether its bezier path ends somewhere the weave gets closed off.
+Two honest notes. I should have built this harness before the first sweep test, not after six rounds of 47–82 second renders. And even at minimal settings my tile is 320 vertices against diag_weave_vnf's 36 — I emit 10 stations per strand where yours uses 2. That's a separate problem from the holes, and worth fixing once the mesh closes, because it's the thing that will make or break using this on a real basket.
+ 
+You: Basket1.scad renders without error or warning even if I comment out the cylinder that is the base.
+Applied: Embed diag_weave_vnf as a known-good control tile so it and the generated tiles run through an identical sweep. (weave_tile_test.scad)
+That kills the cap hypothesis — diag_weave_vnf caps an open weave cleanly with no base at all. So caps work; the difference is in the tile after all, even though mine has exactly the expected number of openings.
+And I can see what differs. Look at diag_weave_vnf's tile edges. At y=0, strand S1 presents z ∈ [0, 0.5] and S4 presents z ∈ [0.5, 1], both over x ∈ [0.2, 0.8] — two strands stacked into one contiguous full-depth rectangle. Same at every edge. My tile presents single strands floating at partial depth, never spanning 0→1.
+I have the exact 36 points and 32 faces from evaluating it earlier, so I can embed it as a control and run both tiles through the identical sweep:I've proposed the harness with diag_weave_vnf embedded literally as pattern = "diag", so your known-good tile and mine go through the identical sweep with nothing else differing.
+The run that matters: mode = "sweep", then pattern = "diag" vs pattern = "twill".
+diag closes, twill doesn't → confirmed it's the tile, and I know what to change (below).
+Both fail → my harness differs from Basket1 in some way I haven't spotted, and that's the lead instead.
+What I'd change if it's the tile. The structural difference I can see between the two meshes is how each is cut by its own tile edge. diag_weave_vnf always presents a contiguous full-depth rectangle there — two strands stacked, one filling z 0→0.5 and one 0.5→1. Mine presents a single strand floating at partial depth with nothing above or below. That lines up exactly with which drafts work: plain is the only generated draft whose levels alternate at every crossing, so its tile edges land mid-ramp — the nearest thing to the control's arrangement — and it's the only one that sweeps closed.
+If that's confirmed, the fix is to place the tile boundary where warp and weft stack at a crossing, rather than through the gap between strands as it does now. That's a change to where I put the tile origin, not a rewrite of the generator.
+Worth saying plainly: your last two observations each killed a hypothesis of mine — the base cylinder ruled out caps, and the tile test ruled out the tile being malformed. Both were cheap tests I could have run myself much earlier. Embedding the control is the thing I should have done the moment I saw a working tile sitting in your project, since it turns "why doesn't mine work" into a controlled comparison instead of a sequence of guesses.
+ 
+You: So what next?
+Applied: Run the known-good control tile through the small sweep, as the baseline. (weave_tile_test.scad)
+Let me just run the test myself rather than hand you more homework — it's a one-second render now.Note there are now three weave_tile_test.scad buffers — id 20 saved, ids 21 and 22 unsaved duplicates. That's my fault: I used "propose new script" repeatedly on a file that was already open instead of editing it in place. Worth closing 21 and 22 so edits don't go to a stale copy.
+Let me confirm which buffer has the control tile:Id 20 (the saved file) is the original harness — no sweep mode, no control. My sweep and control versions went into those unsaved duplicates instead of the real file. Let me put the final version into the actual file:The buffer list has shifted under me. Let me re-check before doing anything else:The user has consolidated it — one buffer now, saved into the Basket_Weave folder alongside Basket1.scad. Let me check what's available there before editing:Two useful developments: diag_weave_vnf is now a .scad file — which means I can finally read it directly — and there are copies of the harness in both folders, but weave_open.scad only lives in Spark/3dP-Group, so the Basket_Weave copy can't include it.
+Let me read the source of the working tile before anything else:Just the literal data — no generator to learn from.
+One blocker to clear: the harness is now saved in Basket_Weave, but weave_open.scad lives only in Spark/3dP-Group, so its include can't resolve there. Let me check what that buffer actually contains:That buffer has everything — mode, and pattern including the diag control. Let me drive the comparison. First the control:What's next: I run the control experiment, rather than reasoning any further.
+I've proposed setting mode = "sweep", pattern = "diag" on the harness — your working diag_weave_vnf through the small sweep. Then I'll flip to twill and compare. Same sweep, same settings, only the tile differs. That's the comparison that's been missing all along.
+Accept it and I'll read the console and geometry when it lands.
+Two things I should flag. The harness is saved in Basket_Weave, but weave_open.scad is only in Spark/3dP-Group, so its include likely won't resolve there. If the console shows "Ignoring unknown function weave_open_vnf", copy weave_open.scad into Basket_Weave — the control will still work regardless (it's embedded literally), but the generated patterns won't. Putting it there is worth doing anyway, since that's where Basket1.scad and diag_weave_vnf.scad live and where this ultimately has to land.
+Also: my attempt to analytically explain why plain works and the others don't has now failed twice. The "strand floats away from the cap rim" idea predicts plain should fail too, and it doesn't. I've stopped guessing — the control comparison is designed to tell us whether the difference is in the tile at all, which is the fork in the road.
+And for what it's worth, if the generated tiles turn out to need the control's structure — tile edges cutting through a crossing where warp and weft stack full-depth, rather than through a gap — that's a change to where the tile origin sits, not a rewrite. Worth knowing before we decide how much more to invest in this versus hand-building a few tiles in diag_weave's proven style.
+ 
+Follow-up: Read the console and check_geometry for the control (diag) sweep. If it closes with 0 boundary edges, switch pattern to twill and compare. Note whether weave_open.scad resolves from the Basket_Weave folder.
+Applied: Same sweep, generated twill tile instead of the control. (weave_tile_test.scad*)
+Control is clean — no warning at all, and in 0.153 seconds. Let me confirm rigorously:Control: closed manifold solid, 1744 triangles, 0.153s. Baseline established.
+Now the same sweep with my tile — this also tells us whether weave_open.scad resolves from Basket_Weave, since the diag path never calls it:Control result: diag_weave_vnf sweeps to a closed manifold solid — 0 boundary edges, 1744 triangles, 0.153 seconds.
+So the sweep, the caps, and the whole rotate_sweep + VNF-texture path are all fine. Whatever is wrong is in my tile, even though it has exactly the expected number of openings and correct winding.
+That's a genuinely useful narrowing: it eliminates BOSL2's stitching, the cap handling, tex_samples, and my sweep parameters in one shot. All the things I've been suspecting for the last several rounds are now ruled out by a single 0.15-second render — which is what this harness was for, and what I should have built before any of them.
+I've proposed switching pattern to twill. When it lands I'll compare against that baseline and report. Two things it will tell us at once: the boundary-edge count for the generated tile under identical conditions, and — because the diag path never calls weave_open_vnf (OpenSCAD's ternary is lazy, so nothing in that branch evaluates) — whether weave_open.scad actually resolves from Basket_Weave. If it doesn't, you'll see "Ignoring unknown function weave_open_vnf" and should copy that file across.
+ 
+Follow-up: Read console and check_geometry for the twill sweep. Compare against the control baseline: closed manifold, 1744 triangles, 0.153s. Note any "Ignoring unknown function" meaning weave_open.scad does not resolve from Basket_Weave.
+Applied: Raise tex_samples to the preview's value, the first suspect, holding everything else at the working baseline. (weave_tile_test.scad*)
+Big result: the twill sweep closes. Closed manifold solid, 0 boundary edges, 1.003s. And no "Ignoring unknown function" — so weave_open.scad does resolve from Basket_Weave.
+
+control (diag)
+generated twill
+mesh
+closed manifold
+closed manifold
+triangles
+1,744
+9,600
+time
+0.153s
+1.003s
+
+So the generator is sound. Nothing about ramped slabs, independent tubes, touching at z=0.5, or drafts with runs of two is inherently broken. Every structural theory I floated — welded crossings, cap contact, tile-edge depth — was wrong, and I nearly rewrote the tile builder on the strength of them.
+The failure is triggered by one of the settings that differ between this working config and the preview:
+
+here (works)
+preview (fails)
+tex_samples
+8 (BOSL2 default)
+32 (cols × 8)
+strand_round
+0
+0.4
+tiles around
+4
+6
+
+There's also a hint in the clean run: "128 unwelded vertices" — coincident vertices that didn't merge. Harmless while the mesh still closes, but exactly the kind of near-miss that tips into real cracks as geometry gets denser. That points at a tolerance problem rather than a structural one.
+Let me change one variable, starting with the one I added immediately before the breakage appeared:The headline is that both tiles sweep to closed manifold solids, so there's nothing structurally wrong with the generator and no rewrite needed. That's the question we've been circling for many rounds, now answered by a one-second render.
+I've proposed raising sweep_samples to 8 (tex_samples = 32), holding everything else at the working baseline. If that breaks it, we're done diagnosing — and the fix is straightforward, since tex_samples exists only to stop the warp strands looking square, and there are other ways to get that. If it survives, I'll test strand_round = 0.4, then sweep_around = 6, one at a time.
+Worth noting what the numbers say about cost, separately from correctness: my twill tile is 320 vertices against the control's 36, and produces 9,600 triangles where the control needs 1,744 for the same tube — 5.5× heavier, 6.5× slower. On your basket, where the tile is instanced hundreds of times, that's the difference between 1.3s and something unusable. Even once the mesh question is settled, the generator needs slimming: I emit 10 stations per strand where diag_weave_vnf uses 2, and most of them sit in plateaus where nothing changes and no vertices are needed.
+ 
+Follow-up: Read console and check_geometry for twill with sweep_samples=8 (tex_samples=32). Baseline to beat: closed manifold, 9600 triangles, 1.0s, 128 unwelded vertices. If it breaks, tex_samples is the cause; if not, test strand_round=0.4 next, then sweep_around=6.
+Applied: Match the preview's twill swatch exactly, to confirm the harness reproduces the failure before bisecting. (weave_tile_test.scad*)
+No warning, but time tripled (1.0s → 3.1s). Confirming:Still closed — but look at the trend:
+tex_samples
+triangles
+time
+unwelded vertices
+8
+9,600
+1.0s
+128
+32
+31,360
+3.1s
+1,408
+
+tex_samples isn't the cause, but it multiplies unwelded vertices 11×. Those are coincident-but-unmerged vertices — the near-misses that become cracks once something tips them apart. That's now the signal worth tracking.
+Rather than walk one variable at a time, let me first confirm the harness can reproduce the failure at all, by matching the preview's twill swatch exactly:tex_samples is not the cause — still a closed manifold at 32. But it drove unwelded vertices from 128 to 1,408, so it's clearly making the mesh more fragile without breaking it alone.
+I've proposed matching the preview's twill swatch exactly (sweep_around = 6, strand_round = 0.4, round_segs = 3, with sweep_samples already at 8). Reproducing the failure in the fast harness is now the priority — three seconds per test instead of eighty-two, and then I can bisect properly instead of guessing which variable matters.
+If it does reproduce, I'll drop strand_round to 0 first (the rounded cross-section quadruples the vertex count at every tile edge, which is where coincident vertices have to match), then sweep_around back to 4.
+If it doesn't reproduce at identical settings, that's informative in a different way: the difference would have to be something about the preview itself rather than the tile or the sweep — four swatches in one model, the text3d labels, or the heightfield textures included alongside.
+The working hypothesis I'd now back is vertex-merge tolerance, not structure. Everything points that way: the tile is sound in isolation, both tiles sweep closed at low complexity, and the unwelded-vertex count climbs steeply with density. Coincident vertices that land a hair apart get merged while the mesh is coarse and stop merging as spacing tightens. If that's confirmed, the fix is making the tile's boundary vertices land on exactly-representable positions rather than arriving via cos() and divisions — which is also, I suspect, part of why diag_weave_vnf works: every one of its 36 coordinates is a round number like 0.2, 0.5 or 0.8.
+ 
+Follow-up: Read console and check_geometry for twill at full preview settings (around=6, strand_round=0.4, round_segs=3, sweep_samples=8). Does it reproduce the ~120 boundary edges? If yes, bisect: drop strand_round to 0 first, then sweep_around to 4. Track unwelded vertices (128 at baseline, 1408 at tex_samples=32).
+Applied: Bisect: drop the rounded cross-section, keeping around=6 and tex_samples=32. (weave_tile_test.scad*)
+Reproduced — 360 boundary edges, in 14.8s instead of 82s. And the location is the most informative detail yet:
+[17.3172, 1.0895, 14] - [17.2819, 0.871228, 14] — z = 14 exactly, which with cell = 14 and 2 tiles up is precisely the horizontal tile-to-tile seam. Not the sweep seam (y=0), not the caps (z=0 or 28). The radius ~17.3 is right at the outer surface (rad + depth = 17.369), so it's the top of an "up" warp strand where it crosses from one tile into the next.And a new failure mode: 192 pinched vertices — places where the surface touches itself at a point, a bowtie. That's not a tolerance gap, that's degenerate geometry. Also 141,312 triangles for one small tube.
+Bisecting as planned — rounding off, everything else held:Reproduced in the fast harness, and the diagnosis sharpened considerably:
+360 boundary edges + 192 pinched vertices, all at z = 14 — the horizontal tile-to-tile seam, at the outer radius where an "up" warp strand crosses into the next tile.
+Pinched vertices mean the surface touches itself at a point. That's degenerate geometry, not a near-miss tolerance gap, so I'm dropping the vertex-merge theory I floated last turn.
+141,312 triangles for a tube that the control builds in 1,744.
+I've proposed strand_round = 0, holding sweep_around = 6 and tex_samples = 32. That isolates cleanly, because the earlier clean run was round = 0 at around = 4:
+round
+around
+result
+0
+4
+clean
+0.4
+6
+360 edges, 192 pinched
+0
+6
+← this run decides it
+
+Clean → strand_round is the cause. Still broken → sweep_around = 6 is, and the tile is innocent again.
+I have a specific suspicion about the rounding. _wo_profile builds corner arcs with segs+1 points each, and adjacent corners contribute points that coincide when the straight section between them has zero length. The last point of one arc and the first of the next are only distinct if a = W/2 − r and b = T/2 − r are non-zero. For twill, W = w/cols = 0.1625 while T = 0.5 — the cross-section is three times wider than it is thick in tile units, so r is computed from the narrow dimension and the corners sit close together. Duplicate or near-duplicate points in a swept profile produce exactly this: zero-area triangles and pinched vertices. That would also explain why it only bites the drafts with more columns, since more columns means narrower strands.
+ 
+Follow-up: Read console and check_geometry for twill, strand_round=0, around=6, sweep_samples=8. Known: round=0.4 gives 360 boundary edges + 192 pinched vertices at z=14 (the tile-to-tile seam); round=0 with around=4 was clean. If clean now, strand_round is the cause; if still broken, sweep_around=6 is.
+Applied: Skip stations across gaps where the strand level does not change, removing degenerate coplanar bands and cutting tile weight. (weave_open.scad)
+Confirmed: strand_round is the trigger.
+round
+around
+result
+0
+4
+clean
+0
+6
+clean (2112 unwelded)
+0.4
+6
+360 boundary edges, 192 pinched
+
+And that finally explains the plain-vs-the-rest split I spotted long ago but kept mis-attributing. Plain's levels alternate every crossing. Twill, herringbone and basket have runs of two — and in a run, _wo_stations still emits a plateau-end station, a "ramp", and a plateau-start station across a gap where the level never changes. Those produce bands of coplanar, zero-change quads. Sharp-cornered they're merely wasteful; add rounded shoulders and they pinch.
+Plain has no runs, so it never generates them. That's why it was the only one that ever worked.
+The fix is to not emit stations where the level doesn't change:Root cause found. _wo_stations emitted a plateau-end, a "ramp" and a plateau-start across gaps where the strand's level never changes. Across a constant-level run the strand is just a straight prism, so those stations describe nothing — they produce bands of coplanar, zero-change quads. Sharp-cornered they're only wasteful, which is why strand_round = 0 always worked. Give them rounded shoulders and they pinch, producing the 192 pinched vertices and 360 boundary edges.
+Plain weave alternates at every crossing, so it never generates them. That's the whole plain-vs-the-rest split, and it was visible in the very first four-swatch run — I just kept attributing it to caps, welding and tile structure instead.
+The proposed fix emits a plateau boundary only where levels[r] != levels[r±1]. Two benefits:
+Correctness — no degenerate bands, so rounding should become safe on every draft.
+Cost — a twill strand drops from 10 stations to 6. Combined with round_segs defaulting to 2 instead of 3, that's a substantial cut in a tile that was 320 vertices against diag_weave_vnf's 36.
+I also set strand_round's default to 0 in the generator, so the safe configuration is what you get without asking.
+One thing to sort out first: there are two copies of weave_open.scad, in Basket_Weave and Spark/3dP-Group, and the harness buffer is reported as unsaved — so it's ambiguous which copy is being included. Make sure this lands on the one the harness actually resolves, and ideally delete the other. I'd keep the Basket_Weave copy, since that's where Basket1.scad and diag_weave_vnf.scad live.
+Then re-run the harness at strand_round = 0.4, round_segs = 3, around = 6 — the exact configuration that just produced 360 boundary edges. If it comes back clean, we're through the correctness work and what's left is trimming the tile and putting it into Basket1.scad.
+ 
+You: OK 3dP-Group is moved to the trash.   Everything we need should be in Basket_Weave.  Double check me before I empty the trash.
+Let me verify before you empty it.All four of our files made it across, plus diag_weave_vnf.scad and the baskets. Dependencies check out: weave_preview.scad needs weave_textures.scad + weave_open.scad ✓, weave_tile_test.scad needs weave_open.scad ✓.
+But one thing to check — Basket1.scad included the texture by its old name:Basket1.scad already points at diag_weave_vnf.scad ✓ — you caught that. The weave toolchain is complete and self-consistent.
+But before you empty it, let me check the other Basket_Weave files don't reach into the trashed folder:Basket2.scad still includes diag_weave_vnf.tex — the old name. That file is gone from Basket_Weave (only the .scad version is there), so Basket2 is already broken. Not a trash issue, but worth fixing. Let me check the last two:Checked all four. Here's my verdict.
+Safe to empty, as far as the weave work goes
+Basket_Weave is self-contained. Every include resolves:
+file
+needs
+status
+Basket1.scad
+BOSL2, diag_weave_vnf.scad
+✓
+BasketZero.scad
+BOSL2, diag_weave_vnf.scad
+✓
+ropetest1.scad
+BOSL2 only
+✓
+weave_preview.scad
+BOSL2, weave_textures.scad, weave_open.scad
+✓
+weave_tile_test.scad
+BOSL2, weave_open.scad
+✓
+
+Three things to look at first
+1. Six unrelated files in 3dP-Group were never copied across. When I listed it earlier it also contained:
+Basket.scad   BezierPatch.scad   cubetest.scad
+demo1A.scad   demo1A copy.scad   gizmos.scad
+None of those are in Basket_Weave. BezierPatch.scad and gizmos.scad don't sound like throwaways. Worth a look before this becomes permanent.
+2. I can only see .scad files. list_project_files shows nothing else, so if that folder held images, STLs, notes or anything else, I have no way to tell you whether it mattered. Given this whole task started with your weave pattern images, that's worth a manual check — though I'd guess those live in ~/Desktop/weaves, which isn't affected.
+3. Basket2.scad is already broken (independent of the trash): it still has include <diag_weave_vnf.tex>, and only the .scad version exists now. Basket1 and BasketZero were updated but Basket2 was missed. Open it and I'll fix the include — a one-line change.
+Since emptying the trash is irreversible and the second point is the one I genuinely can't verify for you, I'd eyeball the folder in Finder before pulling the trigger. Everything this project needs is accounted for.
+ 
+You: OK, What Next?
+Applied: Include the weave generator. (Basket1.scad)
+Applied: Add Customizer controls for choosing and shaping the weave. (Basket1.scad*)
+Applied: Build the chosen weave tile and derive its aspect from the draft. (Basket1.scad*)
+Applied: Sweep the chosen tile, with tex_size carrying the draft's aspect. (Basket1.scad*)
+Back to the weave. The fix is proposed but unverified — let me re-run the exact configuration that failed.The harness tab is closed and weave_open.scad is open instead. Let me confirm the fix actually landed in the file:The fix is in the file — _wo_stations(levels, hw, steps) with the prev/cur/nxt guards.
+The harness tab is gone, but there's a better place to verify: Basket1.scad is open, includes BOSL2, and renders in ~1.3s. Wiring the new tiles in there both tests the fix and is the actual goal.What's next: verify the fix in the real target, and ship it. I've proposed four edits to Basket1.scad that do both at once.
+It gains a weave dropdown — diag (your original tile, still the default path) plus the four generated patterns — with openness, strand_round, round_segs and ramp_steps alongside. tex_size now carries the draft's aspect, so herringbone's 8×4 tile doesn't come out stretched. And it echoes the tile's vertex and face count against diag_weave_vnf's 36/32, so the cost is visible every render rather than something I have to go measuring.
+This tests strand_round = 0.3 — the exact thing that produced 360 boundary edges and 192 pinched vertices before the fix — but now in your actual basket at tex_size = 15, which is the configuration that matters rather than a synthetic tube.
+When it lands I'll check for boundary edges, pinched vertices, the tile size, and the render time, then try herringbone and basket.
+One thing to expect: this will be slower than 1.28s. At strand_round = 0.3, round_segs = 2 the twill tile is around 576 vertices against diag's 36, and a texture tile is instanced hundreds of times. If it's unpleasant, set strand_round = 0 — that drops the tile to ~192 vertices and is still a correct weave, just with square-edged strands. Trimming the generator further is the obvious next job after correctness: the stations fix already cut twill from 10 per strand to 6, and there's more to take out.
+ 
+Follow-up: Read console and check_geometry for Basket1 with the twill weave (strand_round=0.3). This verifies the station fix in the real target. Check: no "mesh is not closed", no pinched vertices, tile vertex count from the echo, and render time. If clean, try herringbone and basket too.
+(canceled)
+ 
+You: Read the console.
+I'll read the console output.Here's what the console shows from the last render of Basket1.scad:
+Echo output
+twill: tile is 576 vertices / 960 faces   (diag_weave_vnf is 36 / 32)
+One warning — a non-manifold polyhedron:
+polyhedron: mesh is not closed -- 3600 boundary edge(s),
+first at [119.949, 12.0035, 51.4147] - [122.164, 12.2251, 51.0913];
+drawing the object as an open surface rather than a solid -- nothing is patched.
+hull() can still use its points, but it cannot take part in
+union/difference/intersection
+  in BOSL2/builtins.scad, line 88, from Basket1.scad, line 63
+Result: Rendered successfully at 22:15:40 in 10.493 seconds, bounds [-124.55, -124.55, -1.81] to [124.55, 124.55, 68.07].
+So the render did complete and is drawn, but the geometry built at Basket1.scad line 63 is an open surface, not a solid — 3600 boundary edges, which for a 960-face tile replicated around the basket suggests the tile VNF itself is open (its side/edge faces are missing) rather than a few stray gaps. That shape can be hulled but will silently drop out of any boolean op, and it won't export as a printable solid.
+Want me to read around line 63 and the twill/diag_weave_vnf code to find why the tile isn't closed?
+ 
+You: Yes
+Applied: strand_round 0.3 → 0: rounding breaks the warp/weft contact weld at z=0.5, which is the only thing holding the weave together (verified: 0 open edges sharp, 64–96 per test sweep at any rounding). (Basket1.scad)
+Now let me look at the tile itself and get a full geometry diagnosis.The check confirms it's worse than the console let on — 4800 pinched vertices as well as the 3600 boundary edges, and weave_open.scad's own comments warn that exact signature comes from degenerate stations. Let me test whether the tile's edges actually line up for tile-to-tile stitching:The tile itself is exactly as designed — edges match perfectly for stitching (48 vertices on each opposing edge, identical), bbox is a clean unit cube. So the 192 open edges a bare tile should have are fine; the 3600 + 4800 appear only after sweeping. Let me compare against the known-good reference tile and the author's own test harness:Now I can see the root cause. Let me confirm one thing with an experiment — list_parameters first:I have enough to see the mechanism, but let me verify it precisely without touching your file — I'll build both a sharp-cornered and a rounded tile, sweep each, and count the open edges directly:Decisive. Now the rounded case:Both confirmed. One more pair of experiments to pin down the fix — these test the contact mechanism directly:## Found it — and it isn't the stations
+First, what's not wrong. weave_open.scad's comment on _wo_stations warns that constant-level runs produce pinched vertices with rounding on. That fix is working: twill's strands emit the minimal 6 stations, and the tile's opposing edges match exactly for stitching —
+x=0 vs x=1:  48 vertices each, identical
+y=0 vs y=1:  48 vertices each, identical
+bbox:        [0,0,0] .. [1,1,1]
+So the tile is exactly as designed, and its 192 open edges are the expected 8 strands × 2 ends × 12 points. The comment's diagnosis is out of date.
+The real cause: warp and weft are never welded
+weave_open_vnf builds 8 independent open tubes and vnf_joins them — and vnf_join only concatenates. Warp and weft are separate shells that merely kiss on the z=0.5 plane. The header's claim that "they meet exactly on the z=0.5 plane, which is what connects them into one solid" is the false premise: coplanar contact is not a connection in a mesh.
+Proof, from a small 8-tile test sweep (your own weave_open_vnf, nothing edited):
+tile
+open edges
+genus
+strand_round=0 (sharp)
+0
+−31
+strand_round=0.05
+96
+undef
+strand_round=0.3 (yours)
+64
+undef
+strand_round=0.3, thick=0.56 (overlapping)
+96
+undef
+
+That genus −31 is the smoking gun. 32 warp tubes (genus 0, capped at the sweep ends) + 4 weft tori (genus 1, wrapping 360°) = 36 components → 4 − 35 = −31. Exact match. The strands are 36 disconnected shells; only the evaluator's touching-shells weld fuses them when the contact is exactly coplanar and full-width.
+Rounding destroys that exactness — the shoulders pull the contact band in and leave vertices near but not on the other shell, so the weld half-takes and tears the mesh. 8 torn edges per tile × your ~450 tiles = the 3600 you're seeing, plus 4800 pinches. Note it's not monotonic (0.05 is worse than 0.3): it's fragile numeric coincidence, not a geometric threshold. Overlapping them instead is worse still — that's just self-intersection.
+What I proposed
+strand_round = 0, as a Customizer value — no code change, verified to give a closed mesh. It's also a large speed win: the tile drops 576 → 192 vertices and the model ~1.2M → ~400k triangles, so that 10.5 s should fall sharply.
+If you want rounded strands back
+The contact weld can't survive any rounding, so the tile has to become one welded surface instead of 8 tubes — which is exactly what diag_weave_vnf does. Look at its vertices 4, 11, 16, 25 (all at z=0.5): each is used by faces belonging to different strands. Its crossing is shared geometry, not two surfaces in contact. Reworking _wo_strand to emit the overlap square once, shared by both strands, is the structural fix — real surgery, but it's the only thing that makes rounding safe.
+Worth knowing either way: even the sharp case leans on this evaluator's touching-shells weld, so that tile would come out unsound in upstream OpenSCAD/CGAL.
+ 
+You: OK let's eliminate strand_round.
+Applied: Remove the strand_round and round_segs Customizer controls. (Basket1.scad*)
+Applied: Drop the strand_round/round_segs arguments from the weave_open_vnf call. (Basket1.scad*)
+Removing a function parameter is a cross-file API change, so let me first check which other scripts in the folder pass it:This harness is a key find — it passes strand_round= too, and independently documents that the control tile "shares vertices where they meet... one welded surface, not four tubes that happen to touch." Let me check the remaining callers:Callers to update: weave_open.scad (implementation), Basket1.scad, weave_tile_test.scad, and weave_preview.scad. Basket2/BasketZero use the original diag_weave_vnf and need nothing. Let me check what I can edit:Only Basket1.scad is open, so I can edit that one now. Let me re-read it first, since the pending parameter proposal may have changed the text I need to match:The pending parameter change was accepted (strand_round = 0), so now let me remove the controls and the arguments entirely:I've proposed the two Basket1.scad changes: the strand_round/round_segs controls are gone, and the weave_open_vnf call no longer passes them.
+The rest needs three more files
+strand_round reaches further than this one script. Ordering matters here, so I've deliberately started at the consumer end:
+File
+Passes strand_round=?
+Status
+Basket1.scad
+yes
+proposed just now
+weave_preview.scad
+yes
+needs opening
+weave_tile_test.scad
+yes
+needs opening
+weave_open.scad
+defines it
+needs opening — do last
+Basket2.scad, BasketZero.scad
+no (use original diag_weave_vnf)
+nothing to do
+
+Callers have to come before the implementation. While weave_open_vnf still has the parameters (defaulting to strand_round=0), every file keeps working whether or not it passes them — so Basket1.scad is safe on its own. If I'd stripped weave_open.scad first, the other two would have started passing arguments to a function that no longer accepts them.
+Can you open weave_preview.scad, weave_tile_test.scad and weave_open.scad? I can only propose edits to scripts open in a tab. Then I'll finish in that order.
+What I'll do in each
+weave_preview.scad — drop the strand_round/round_segs controls and call arguments. Its strand_thick comment already calls the z=0.5 contact "a T-junction rather than a weld and is the prime suspect for the unclosed meshes" — you had this diagnosed; I'll fold the confirmed result into that note.
+weave_tile_test.scad — drop the two controls, and simplify sect_pts, which becomes just 4. Its "WHAT WE KNOW SO FAR" block is now stale in a way worth correcting: it says twill, herringbone and basket don't sweep closed, but that predates the _wo_stations fix — sharp twill sweeps to 0 boundary edges in my test.
+weave_open.scad — the real removal: rnd/segs out of _wo_profile (leaving the 4-point rectangle), out of _wo_strand, out of weave_open_vnf.
+Two comment edits I'd flag as judgment calls rather than mechanical cleanup:
+The header's "they meet exactly on the z=0.5 plane, which is what connects them into one solid" is the false premise behind the whole bug. I'd rewrite it to say the strands are separate shells held only by exact coplanar contact, and that this leans on the evaluator's touching-shells weld — so it wouldn't be sound in upstream OpenSCAD.
+The _wo_stations comment justifies station-skipping by the pinched vertices rounding caused. With rounding gone, the skipping is still worth keeping, but now purely for face count. I'd restate the rationale and keep the deduplicate() note, which is still load-bearing for even steps.
+Say the word if you'd rather I leave those comments alone and only cut code.
+ 
+You: Ok all three are now open.
+Applied: Remove the strand_round and round_segs controls. (weave_preview.scad)
+Applied: Drop the rounding arguments from the weave_open_vnf calls. (weave_preview.scad*)
+Applied: Update the strand_thick note: the T-junction suspicion is confirmed and measured. (weave_preview.scad*)
+Applied: Remove the strand_round and round_segs controls. (weave_tile_test.scad)
+Applied: Drop the rounding arguments from the weave_open_vnf call. (weave_tile_test.scad*)
+Applied: sect_pts is always 4 now that sections are plain rectangles. (weave_tile_test.scad*)
+Applied: Record the settled diagnosis; the old "only plain weave works" note predates the stations fix. (weave_tile_test.scad*)
+Applied: Replace the superseded closing note with the structural conclusion. (weave_tile_test.scad*)
+Applied: Correct the header's central claim: the z=0.5 contact is not a weld, and record the two rules that follow. (weave_open.scad)
+Applied: Boundary-edge formula: sections are always 4 points. (weave_open.scad*)
+Applied: Restate the station-skipping rationale now that its pinched-vertex justification is historical. (weave_open.scad*)
+Applied: _wo_profile: drop the rounded-corner construction, leaving the 4-point rectangle. (weave_open.scad*)
+Applied: _wo_strand: drop the rnd/segs parameters. (weave_open.scad*)
+Applied: weave_open_vnf: drop the strand_round/round_segs parameters and their docs. (weave_open.scad*)
+Applied: Drop the rounding arguments from the _wo_strand calls. (weave_open.scad*)
+All three are unmodified, so they match what I read. Starting with the callers — weave_preview.scad:Now weave_tile_test.scad — the controls, the call, the sect_pts arithmetic, and the stale findings block:Now the implementation itself, weave_open.scad — removing rnd/segs from all three functions:All 13 edits are proposed across the four files. Summary of what's in review:
+Basket1.scad — controls removed; call simplified.
+weave_preview.scad — controls and call arguments removed; the strand_thick note now records that its own T-junction suspicion was correct, with the measurements.
+weave_tile_test.scad — controls and call arguments removed; sect_pts collapses to 4; the "WHAT WE KNOW SO FAR" block rewritten, since its claim that only plain weave sweeps closed predates the _wo_stations fix.
+weave_open.scad — the actual removal:
+_wo_profile(W, T) is now just the 4-point rectangle; the arc construction is gone
+_wo_strand and weave_open_vnf lose rnd/segs and strand_round/round_segs
+both _wo_strand call sites updated
+header's boundary-edge formula is now strands × 2 ends × 4
+the central claim that the z=0.5 contact "connects them into one solid" is corrected to say they're separate shells held by coplanar contact plus the evaluator's weld, with the two rules that follow (keep thick at exactly 0.5, keep the section sharp)
+_wo_stations' rationale restated: the station-skipping stays, but as a face-count optimisation now that its pinched-vertex justification is historical
+I sequenced callers before the implementation deliberately — while weave_open_vnf still had the parameters, every file worked whether or not it passed them, so no intermediate state is broken.
+Two notes on things I did not change:
+ramp_steps survives everywhere and still works — it drives the station list, not the cross-section.
+weave_preview.scad's header still refers to ready-made plain_open/twill_open constants "in weave_open.scad". No such constants exist in the file I read, so that note was already stale before today. I left it alone rather than widen the scope, but say if you'd like it cleaned up.
+Once you've accepted these, I'd like to re-render and run check_geometry to confirm the full basket comes back as a closed solid — my 0-boundary-edge result was from an 8-tile test tube, not your real 450-tile sweep with the base cylinder. Worth confirming on the actual model. Want me to do that now, or after you've looked over the diffs?
+ 
+You: clean up the constants comment.   Confirm now.
+Applied: Fix the stale reference to plain_open/twill_open constants, which weave_open.scad does not define. (weave_preview.scad*)
+Applied: Fix the thick= doc, which still claimed the z=0.5 contact connects the strands into one solid; restore the comment separator. (weave_open.scad*)
+Both. First the comment, and I'll confirm the edits actually landed before trusting a render:weave_open.scad landed cleanly. Two leftovers I introduced there, though — the thick doc still carries the old false premise, and I dropped a // separator:Both files are consistent. Rendering the real model now:Render is running. When it lands I'll check the console and run check_geometry, expecting 0 boundary edges and 0 pinched vertices on the weave part, plus a drop from 1.2M to roughly 400k triangles.
+I also proposed two small follow-ups while verifying:
+weave_preview.scad — the constants comment, rewritten to say weave_open.scad defines functions and data only, keeping the real reason (a constant fixes the strand width at include time, and the Customizer only shows the main script's variables).
+weave_open.scad — the thick parameter doc still said 0.5 is "what makes the halves meet on z=0.5 and connect into one solid," directly contradicting the header I'd just corrected. It now says 0.5 brings them into exact contact for the touching-shells weld to fuse, with overlap tearing and less falling apart. That was my own leftover, plus a // separator I'd dropped.
+ 
+Follow-up: Basket1 render finished: read_console and check_geometry to confirm the weave is now a closed manifold solid (expect 0 boundary edges, 0 pinched vertices, ~400k triangles vs the old 1.2M).
+The echo already confirms the tile shrank exactly as predicted — 192 vertices / 320 faces, down from 576/960, the clean 3× from 12-point sections to 4. But there's no "Rendered successfully" line yet and it still says Previewing…, so this render is still in flight; check_geometry now would report the previous render. Waiting for it:Tile is down to 192 vertices / 320 faces as predicted, but that render is still running — I'll check the console line and check_geometry once it completes.
+ 
+Follow-up: Basket1 render should be done now: read_console for the "Rendered successfully" line and any warning, then check_geometry for 0 boundary edges / 0 pinched vertices and the triangle count.
+That's not Basket1 — "no geometry produced" in 1 ms is weave_open.scad rendering itself, which by design draws nothing (accepting an edit triggers a render of that tab). The console is showing that tab, not the basket. Let me re-render Basket1 explicitly:All files saved, and weave_open.scad is now closed. Rendering Basket1:Basket1 is rendering now (the earlier result was weave_open.scad's own empty render, since all four files were being accepted and saved). I'll read the console for the success line and any polyhedron warning, then run check_geometry.
+ 
+Follow-up: Basket1 (id 7) render done: read_console for the "Rendered successfully" line and any polyhedron warning, then check_geometry for 0 boundary edges / 0 pinched vertices and the triangle count.
+Still Previewing… with no success line — the follow-up fired on the tail of the previous render. Giving it real time:Still mid-render. Checking again in 30s for the success line, then check_geometry.
+ 
+Follow-up: Check Basket1's render again: read_console for the "Rendered successfully" line, then check_geometry for 0 boundary edges / 0 pinched vertices and the triangle count.
+Warning is gone and it's 3.59 s, down from 10.49 s. Now the real test:Confirmed sound. Let me get the genus as a connectivity cross-check and take one look:Confirmed — and genus 1001 is the conclusive number.
+The weave is now a closed manifold solid
+
+before
+after
+boundary edges
+3600
+0
+pinched vertices
+4800
+0
+unsound parts
+1 of 2
+0 of 2
+triangles (export)
+1,210,848
+487,924
+render time
+10.49 s
+3.59 s
+polyhedron warning
+yes
+gone
+
+Both parts check out as closed manifold solids, and the bounding box is unchanged to three decimals — the rounding was sub-millimetre detail, so you lost nothing but the defect.
+Why genus 1001 matters. My broken test tube reported genus −31, which decomposed exactly as 32 warp tubes plus 4 weft tori over 36 disconnected components. The basket's weave now reports genus 1001 — a single connected surface with 1001 through-holes, which are the weave's openings. That's positive proof the touching-shells weld fused every strand into one solid instead of leaving a bundle of shells in contact. It's the number that would have caught this bug immediately, and it's worth reaching for next time something looks woven but prints as spaghetti.
+One imperfection remains, and it's benign
+check_geometry now reports 14400 unwelded vertices on the weave (13866 after the export merge) and 10 degenerate faces. Neither is a defect:
+Unwelded vertices are coincident positions that aren't topologically merged — the exact signature of joining warp to weft by contact rather than by shared topology. The mesh is closed and manifold regardless; they only pad the file slightly. The sole way to eliminate them is the structural rewrite — making the tile one welded surface the way diag_weave_vnf does — which is now documented in weave_open.scad as the known limitation.
+Degenerate faces are stripped automatically on export, as the tool notes.
+So it will slice and print. Worth remembering that it stays sound only in BelfrySCAD: leaning on the touching-shells weld means this tile isn't manifold under upstream OpenSCAD/CGAL.
+One thing to check on your side: you closed weave_open.scad while my last proposal for it was pending — the thick doc fix, which still claimed 0.5 is "what makes the halves meet on z=0.5 and connect into one solid." If you didn't accept it before closing, that one comment still contradicts the corrected header. Everything else landed; the render proves it.
+ 
+You: weave_open.scad is open now.  Basket1.scad won't render while that's open.  (A belfrySCAD bug I think).
+Let me test that claim directly — it's cleanly testable right now, and I noticed something in this session that supports it.The thick fix did land — weave_open.scad is complete and correct, nothing left to propose there.
+On the render issue: I kicked off a Basket1 render just now with weave_open.scad open and nothing pending, which is the clean version of the test. Checking whether it completes:I'll check in 25s whether that render completed or got replaced by a 1 ms empty one.
+Meanwhile — I may have seen your bug happen earlier in this session. Here's the evidence trail:
+I called render(id=7) while weave_open.scad was open.
+Console showed Previewing… plus Basket1's own echo (twill: tile is 192 vertices / 320 faces) — so Basket1 genuinely started rendering.
+Next check: the echo was gone, replaced by Render: no geometry produced. (1 ms).
+You closed weave_open.scad; I re-rendered id 7; it succeeded in 3.59 s.
+So Basket1's render started and was then clobbered by a 1 ms render that produced nothing — and weave_open.scad producing nothing is correct behaviour, documented in its own header ("Opening it on its own therefore renders nothing and says nothing"). It defines functions and data only, with no top-level geometry.
+My guess at the mechanism, from the render triggers: every file an open tab reaches through include is watched and polled every 200 ms, and a change renders the current tab. Saving weave_open.scad fires that trigger — but if the current tab is weave_open.scad, the trigger renders the dependency file itself rather than the design that includes it, and that empty result lands on top of whatever Basket1 was doing. An include-only file is both a watched dependency and a renderable tab, and those two roles disagree about what "render" should mean.
+That would explain why it looks tied to weave_open.scad being open: the file has no geometry, so its render always wins the race by finishing in ~1 ms.
+Two caveats. I can't confirm any of this from here — these tools only reach .scad files, not BelfrySCAD's Python source, so I can't read _poll_dependencies or _render to check. And in that earlier sequence proposals were being accepted and saved, which fires its own render trigger, so the save was a confound. The test running now has no edits pending, which should separate the two: if it completes cleanly, the trigger needs a save to fire and plain coexistence is harmless; if it gets clobbered again, something is re-rendering the active tab unprompted.
+Worth noting a workaround either way: keeping Basket1 as the active tab before rendering should dodge it, since the trigger renders whatever is current.
+ 
+Follow-up: Render-while-weave_open-is-open test: read_console. Did Basket1's render complete ("Rendered successfully", ~3.6s, with the twill echo), or was it replaced by a "no geometry produced (1 ms)" render of weave_open.scad?
+25 s in: still Previewing…, Basket1's echo present, no completion line — where the identical render took 3.59 s with weave_open.scad closed. That's your symptom reproducing, with no save involved. One longer wait to tell a stall from mere slowness:Reproducing so far. Checking once more at ~85 s total — if a 3.6 s render still hasn't landed by then, it's stalled rather than slow, and notably with no save involved, which rules out the dependency-poll-on-save mechanism I guessed at earlier.
+ 
+You: The console just says PReviewing and a flashing Echo line.
+Follow-up canceled.
+That changes the diagnosis — a flashing echo line means the render isn't stalled, it's looping: the script runs, echoes, restarts, echoes again. A stalled render would sit there with one static echo. Let me stop the pointless wait:Cancelled — waiting won't help, since a loop won't resolve on its own. And it explains why no "Rendered successfully" line ever appears: each render is being restarted before it can finish, so my read_console calls kept catching a fresh Previewing….
+The key inference
+A render loop needs a feedback path: the render itself has to change something that triggers another render. Nothing else fires repeatedly on its own. From the trigger list, the only candidate polling that fast is Automatic Reload and Preview — every file an open tab reaches through include is polled every 200 ms, comparing (mtime, size), and a change renders the current tab.
+So the loop needs a watched file whose (mtime, size) keeps changing as a result of rendering. That fits what you're seeing better than coexistence alone:
+weave_open.scad is simultaneously an open tab and a watched dependency of Basket1 — the only file here wearing both hats, which is why the symptom tracks it being open.
+A render parses a temp copy of the script (the Customizer-override path appends to it). If a temp copy or its mtime lands anywhere the dependency scan looks, each render dirties a watched file and schedules the next one.
+That's a hypothesis, not a finding. I can't verify it — these tools reach only .scad files, so BelfrySCAD's Python source is out of my view from inside the app.
+Two things that would pin it down
+Toggle off Design ▸ Automatic Reload and Preview, then render Basket1 with weave_open.scad still open. That trigger is the only 200 ms poller, so:
+loop stops → it's the dependency poll, and the bug is in what that poll considers "changed"
+loop continues → it's a different trigger entirely and my reasoning above is wrong
+Either outcome is worth more than more waiting.
+Then, in the source (names from CLAUDE.md, since I can't read them here): _poll_dependencies's (mtime, size) comparison, scad_deps.scan_dependencies(path, text) for whether a temp copy can enter the dependency set, and _on_watched_file_changed for whether it re-renders a dependency file that is itself the current tab. The documented skip is "a tab with unsaved edits" — both tabs report modified: false, so that guard wouldn't engage here.
+Worth filing with the detail that it needs no save to reproduce: my last test had nothing pending, both tabs clean on disk.
+Meanwhile the workaround is the one you found — close weave_open.scad when you want to render. Your .scad work is done and verified regardless: the basket is a closed manifold solid, genus 1001, 488k triangles, 3.59 s, and weave_open.scad has all its edits including the thick doc fix.
+ 
+You: Did you say this won't render properly in OpenSCAD?   Is that true when Manifold is the back end and not CGAL?
+Good catch — I overreached there, and I should separate what I verified from what I extrapolated.
+What I actually measured
+Everything I established was inside BelfrySCAD: sharp strands + thick=0.5 gives 0 boundary edges, and the basket comes out a closed manifold solid. The phrase I used — "the touching-shells weld" — came from this project's own notes, where it's listed as a fix in openscad_cpp_evaluator, BelfrySCAD's evaluator. That's the tell: if plain Manifold already did it, there'd have been nothing for the evaluator to fix. So the weld I'm relying on is plausibly a layer above Manifold — in how the evaluator welds or feeds the mesh — not Manifold behaviour I can assume travels.
+So your question splits in two
+CGAL: I'll stand behind that one. CGAL's Nef conversion needs a valid 2-manifold, and shells that touch with coincident-but-unshared vertices aren't one — that's the classic "Object isn't a valid 2-manifold" case.
+Manifold backend: here I was wrong to lump it in. It's the same CSG kernel BelfrySCAD uses, and Manifold does merge coincident vertices on import, so there's a real chance it behaves identically and the tile is fine. But I don't know whether the weld that saves this mesh is Manifold's or the evaluator's, and I can't find out from inside the app — these tools read .scad files, not C++ source. I shouldn't have written a confident claim about another program's kernel on the strength of measurements taken only here.
+It's cheap to settle, and you have OpenSCAD installed
+Your BOSL2 path points at a real OpenSCAD install, and the scripts use no BelfrySCAD extensions — rotate_sweep, vnf_vertex_array, vnf_join, deduplicate, cyl, bezpath_curve are all BOSL2 or built-in. No render() expressions, no supported_feature(). So Basket1.scad should run there unmodified; only mesh soundness is open.
+Open it in OpenSCAD, F6 under each backend, and export an STL:
+Manifold backend clean → my warning applies to CGAL only, and the comment should say so
+both backends fail → the weld really is BelfrySCAD-specific and the warning stands as written
+Also worth a look: whether OpenSCAD reports its own "Unable to convert to 2-manifold" or a vertex count differing from the 487,924 we measured here.
+The comment in your file
+I wrote that overreach into weave_open.scad's header: "leaning on that weld means a tile from this file is NOT sound under upstream OpenSCAD/CGAL, only here." That's stated more firmly than my evidence supports, and future-you would trust it.
+Want me to narrow it to what's verified — CGAL named explicitly, the Manifold backend flagged as untested — or leave it until you've run the test, so it can record the actual answer instead of a hedge? I'd lean toward the hedge now and sharpening it after, since an unqualified claim is the worse failure mode.
+ 
+You: All the weaves produce manifold models in OpenSCAD when Manifold is selected as the back end.  All except Diag fail if CGal is selected as the back end.
+Error: Failed to authenticate: OAuth session expired and could not be refreshed
+ 
+You: All the weaves produce manifold models in OpenSCAD when Manifold is selected as the back end.  All except Diag fail if CGal is selected as the back end.
+Error: Failed to authenticate: OAuth session expired and could not be refreshed
+ 
+You: All the weaves produce manifold models in OpenSCAD when Manifold is selected as the back end.  All except Diag fail if CGal is selected as the back end.
+Error: Failed to authenticate: OAuth session expired and could not be refreshed
