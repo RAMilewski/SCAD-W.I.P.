@@ -1,5 +1,5 @@
 include <BOSL2/std.scad>
-include <weaves/herringbone_vnf.scad>
+include <weaves/plain_vnf.scad>
 include <BOSL2/turtle3d.scad>
 
 $fn = 128;
@@ -50,7 +50,7 @@ module ropehandle(ring_r, ring_scale, yarn_d, yarn_count) {
     //circle(r=50);
     path = scale(ring_scale,turtle3d(["arcleft",ring_r,180,"arcup",5,90,
         "arcleft",ring_r,180,"arcup",5,90],
-        state = move([7, -ring_r * ring_scale.y ,0])));
+        state = move([7, -ring_r ,0])));
     
     xflip_copy() path_sweep(rope[0], path, $fn = path_pts, 
             twist = 360 * lay_turns);           
