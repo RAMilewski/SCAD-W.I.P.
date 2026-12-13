@@ -6,7 +6,7 @@ show_profile = false;  //[true,false]
 /* [Profile] */
 r_base = 75;
 shape = [1.5,1.1,1];
-tex_size = [30,30];
+tex_size = [10,10];
 
 r_top = shape.x * r_base;
 bulge = shape.y * r_base;
@@ -15,7 +15,7 @@ z_top = shape.z * r_base;
 $fn = 64;
 floor = 2;
 
-bez =[[r_base,0], [bulge,z_top/2], [bulge,2*z_top/3],  [r_top,z_top]];
+bez =[[75, 0], [82.5, 37.5], [82.5, 50], [112.5, 75]];
 
 path = bezpath_curve(bez, splinesteps = 256);
 

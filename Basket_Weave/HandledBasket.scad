@@ -4,31 +4,33 @@ include <BOSL2/turtle3d.scad>
 
 $fn = 128;
 
+basket();
+
+module basket() {
 // asp, the aspect ratio of the weave is read from the vnf file.
 
-tex_size = 3;   // [1:1:40]   
-floor_fudge = 2; // [0:0.5:10]
-
-// [* Rope *]
-
-ring_scale = [1,1,1]; 
-yarn_d = 3;
-yarn_count = 5;
-
-bez =[[59.796, 0.124], [74.466, 11.789], [82.685, 12.982], [84.188, 33.265]];
-// Use Edit as Path to modify bez.
-
-path = bezpath_curve(bez, splinesteps = 256);
-
-floor = [bez[0][0]+floor_fudge,undef,2];
-
-cyl(r = floor.x, h = floor.z, rounding1 = floor.z, teardrop = true, anchor = BOT)
-
-position(TOP) up(0.5) rotate_sweep(path, caps=true, texture = weave_vnf, angle=360, 
-    tex_size=[tex_size * asp, tex_size], convexity=12, tex_depth=5);
-
-up(bez[3][1]) ropehandle(bez[3][0], ring_scale, yarn_d, yarn_count);
-
+    tex_size = 10;   // [1:1:40]   
+    floor_fudge = 2; // [0:0.5:10]
+ 
+    ring_scale = [0.92, 1.02, 1]; 
+    yarn_d = 2;
+    yarn_count = 5;
+    
+    bez =[[59.796, 0.124], [79.325, 16.486], [76.485, 37.258], [77.988, 57.541]];
+    // Use Edit as Path to modify bez.
+    
+    path = bezpath_curve(bez, splinesteps = 256);
+    
+    floor = [bez[0][0]+floor_fudge,undef,2];
+    
+    cyl(r = floor.x, h = floor.z, rounding1 = floor.z, teardrop = true, anchor = BOT)
+    
+    position(TOP) up(0.5) rotate_sweep(path, caps=true, texture = weave_vnf, angle=360, 
+        tex_size=[tex_size * asp, tex_size], convexity=12, tex_depth=5);
+    
+    up(bez[3][1]) back(2) ropehandle(bez[3][0], ring_scale, yarn_d, yarn_count);
+    }
+    
 
 
 module ropehandle(ring_r, ring_scale, yarn_d, yarn_count) {
@@ -48,9 +50,11 @@ module ropehandle(ring_r, ring_scale, yarn_d, yarn_count) {
     echo(lay_turns = lay_turns, lay_len = 2 * PI * ring_r / lay_turns);
     
     //circle(r=50);
-    path = scale(ring_scale,turtle3d(["arcleft",ring_r,180,"arcup",5,90,
-        "arcleft",ring_r,180,"arcup",5,90],
-        state = move([7, -ring_r ,0])));
+    path = scale(ring_scale,turtle3d(["arcleft",ring_r,180,"arcup",6,90,
+        "arcleft",ring_r,180,"arcup",6,90],
+        state = move([9, -ring_r * ring_scale.y, 0])));
+    
+    *color("red") up(2) stroke(path, witdh = 2);
     
     xflip_copy() path_sweep(rope[0], path, $fn = path_pts, 
             twist = 360 * lay_turns);           
