@@ -3,22 +3,22 @@ include <weaves/plain_vnf.scad>
 include <BOSL2/turtle3d.scad>
 
 $fn = 128;
+    tex_size = 10;   // [1:1:40]   
+    floor_fudge = 2; // [0:0.5:10]
+ 
+    ring_scale = [0.92, 1.02, 1]; 
+    yarn_d = 2.5;
+    yarn_count = 5;
+    
+    bez =[[40.153, 0.172], [59.682, 16.534], [81.152, 44.099], [67.487, 67.374]];
+    // Use Edit as Path to modify bez.
+    
 
 basket();
 
 module basket() {
 // asp, the aspect ratio of the weave is read from the vnf file.
 
-    tex_size = 10;   // [1:1:40]   
-    floor_fudge = 2; // [0:0.5:10]
- 
-    ring_scale = [0.92, 1.02, 1]; 
-    yarn_d = 2;
-    yarn_count = 5;
-    
-    bez =[[59.796, 0.124], [79.325, 16.486], [76.485, 37.258], [77.988, 57.541]];
-    // Use Edit as Path to modify bez.
-    
     path = bezpath_curve(bez, splinesteps = 256);
     
     floor = [bez[0][0]+floor_fudge,undef,2];
@@ -28,7 +28,7 @@ module basket() {
     position(TOP) up(0.5) rotate_sweep(path, caps=true, texture = weave_vnf, angle=360, 
         tex_size=[tex_size * asp, tex_size], convexity=12, tex_depth=5);
     
-    up(bez[3][1]) back(2) ropehandle(bez[3][0], ring_scale, yarn_d, yarn_count);
+    up(bez[3][1]+1.5) back(1) ropehandle(bez[3][0], ring_scale, yarn_d, yarn_count);
     }
     
 

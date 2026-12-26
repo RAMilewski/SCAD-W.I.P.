@@ -1,35 +1,26 @@
-include <BOSL2/std.scad>
+$fs = 0.5;
+$fa = 1;
 
-$fn = 128;
+dim = [90, 60.5, 4];
+edgeR = 1.5;
+cornerR = 20;
 
-left_center = [-100, 20];
-right_center = [100, 20];
-bottom_center = [0, -20];
+//module side() {
+translate([cornerR,edgeR]) sphere(edgeR);
+translate([dim.x - edgeR,edgeR]) sphere(edgeR);
+translate([dim.x - edgeR,dim.y - edgeR]) sphere(edgeR);
+translate([edgeR,dim.y - edgeR]) sphere(edgeR);
+translate([edgeR,cornerR]) sphere(edgeR);
 
-c = circle(r = 35);
+translate([cornerR, cornerR])
+    rotate(180)
+    rotate_extrude(a=90)
+        translate([cornerR-edgeR,0])
+            circle(edgeR);
 
-bc = move(bottom_center, p = c);
+//}
 
-l = hull_region(union([
-  move(left_center, p = c),
-  bc,
-]));
-
-r = hull_region(union([
-  move(right_center, p = c),
-  bc,
-]));
-
-v = union([l, r]);
-
-expanded = offset(
-  path = v,
-  delta = 200,
-);
-
-smooth = offset(
-  path = expanded,
-  r = -200,
-);
-
-region(smooth);
+*hull() {
+translate([0,0,edgeR]) side();
+translate([0,0,dim.z - edgeR]) side();
+}
