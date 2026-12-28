@@ -27,9 +27,9 @@ x4 = 50;
 
 
 //right(x1) yrot(180)
-diffuser(); 
-right(40) diffuser_cover();
-
+//diffuser(); 
+//right(40) diffuser_cover();
+submarine();
 //diffuser_cover();
 
 
@@ -89,12 +89,6 @@ module panel() {
  
  
  
- 
- 
- 
- 
- 
- 
  module servo(){
      cyl(z,6.1){
         left(6.5) cyl(z,3);
@@ -102,15 +96,39 @@ module panel() {
      }
  }
  
- module servoTest() {
-     diff() {
-         cuboid([70,30,panel.z], rounding = 10, edges = "Z"){
-             left(20) tag("remove") cuboid(btn);
-             right(20) tag("remove") servo();
-         }
+ module servoArm(anchor, orient, spin) {
+     depth = 2.5;
+     up(depth/2) 
+     hull() {
+        cyl(depth,4);
+        xcopies(n = 2, spacing = 29) cyl(depth, 2.1);
      }
-            
  }
+
+
+module submarine() {
+    diff() {
+        top_half() {
+            len = 50;
+            r = 5;
+            hull() {
+                right(len/2) xscale(1.5) spheroid(r);
+                left(10) yrot(-90) onion(r=r-0.2, ang = 6, cap_h=27);    
+            }
+            xrot_copies([0,90]) 
+            hull() {
+                ycopies(n = 2, spacing = 14)
+                left(30)  yrot(-90) onion(r = 1, ang = 12);
+            }
+            hull() {
+                ycopies(n = 2, spacing = 10)
+                right(10) back(4) yrot(-90) onion(r = 2, ang = 7, cap_h = 8);
+            }
+        }
+        tag("remove") servoArm(anchor = BOT);
+    }
+} 
+ 
 
 module diffuser() {
     diff() {
